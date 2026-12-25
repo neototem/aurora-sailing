@@ -1,6 +1,10 @@
 extends Node3D
 ## This scene owns the simulation clock. Pausing freezes wave phase, sail
 ## deformation, spray trajectories and the boat without blocking menu events.
+const RENDER_QUALITY = preload("res://code/render_quality.gd")
+const HUD_STEP := 1.0 / 30.0
+var hud_elapsed := 0.0
+var authored_sun_angle := 0.0
 var nav = preload("res://code/navigation.gd").new()
 var water = preload("res://code/ocean.gd").new()
 var sky = preload("res://code/atmosphere.gd").new()
@@ -35,6 +39,7 @@ func _ready() -> void:
 		sound=load("res://code/soundscape.gd").new()
 		sound.ship=ship
 		add_child(sound)
+	authored_sun_angle = sky.sun.light_angular_distance
 	apply_quality()
 	water.advance(nav.time,nav.sea)
 	nav.buoyancy(0.,water.surface)
@@ -60,8 +65,7 @@ func save_settings() -> void:
 func apply_quality() -> void:
 	water.quality(quality)
 	sky.quality(quality)
-	get_viewport().msaa_3d=[Viewport.MSAA_DISABLED,Viewport.MSAA_2X,Viewport.MSAA_4X][quality]
-	get_viewport().scaling_3d_scale=[.72,.905,1.][quality]
+	RENDER_QUALITY.apply(get_viewport(), sky.sun, quality, authored_sun_angle)
 
 func action(cmd:String) -> void:
 	match cmd:
@@ -145,4 +149,10 @@ func _process(dt:float) -> void:
 		drive(dt,turn,sheet)
 	if sound!=null:
 		sound.update_sound(dt,nav.time,nav.speed,nav.wind,nav.storm,nav.canvas,nav.attitude.z,nav.impact,camera.view!=0,muted,paused)
-	instruments()
+	# Helm digits need not rebuild every render frame. Discrete controls still
+	# refresh immediately via action(), including while paused.
+	if not paused and not hidden:
+		hud_elapsed += dt
+		if hud_elapsed >= HUD_STEP:
+			hud_elapsed = fmod(hud_elapsed, HUD_STEP)
+			instruments()
