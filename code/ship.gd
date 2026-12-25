@@ -5,6 +5,7 @@ extends Node3D
 const SHIP = preload("res://art/ship.res")
 const HELM = preload("res://art/wheel.res")
 const SPARS = [preload("res://art/spars0.res"),preload("res://art/spars1.res")]
+const RUNNING_LINE = preload("res://shaders/rigging_detail.gdshader")
 const TIMBER = preload("res://shaders/ship_material.gdshader")
 const CANVAS = preload("res://shaders/ship_sail.gdshader")
 const ENSIGN = preload("res://shaders/ship_flag.gdshader")
@@ -90,9 +91,12 @@ func _ready() -> void:
     add_child(wheel)
     _baked(wheel,HELM,"Wheel").position = -WHEEL_HUB
     cloth_grid = _grid(72,64)
-    halyard_shape = _pole(7)
-    sheet_shape = _pole(7)
-    sheet_shape.rings = 10
+    # Two shared tube templates: taut lines need few axial sections; sheets
+    # get extra loops to preserve the eased curve in deck-camera close-ups.
+    halyard_shape = _pole(10)
+    halyard_shape.rings = 5
+    sheet_shape = _pole(12)
+    sheet_shape.rings = 11
     gaff_shape = _pole(24)
     gaff_shape.top_radius = .72
     sheave_shape = SphereMesh.new()
@@ -119,8 +123,15 @@ func _prepare_finishes() -> void:
     # Procedural line, wire, gaff, block and lanyard meshes have no baked
     # vertex paint. Use corresponding finishes with a physical UV scale.
     for kind in [3,4,0,0,3]:
-        var part: ShaderMaterial=finishes[kind].duplicate()
-        part.set_shader_parameter("rigging_kind",running.size()+1)
+        var part: ShaderMaterial
+        var slot := running.size()
+        if slot in [0, 1, 4]:
+            part = ShaderMaterial.new()
+            part.shader = RUNNING_LINE
+            part.set_shader_parameter("line_type", 2 if slot == 4 else slot)
+        else:
+            part = finishes[kind].duplicate()
+            part.set_shader_parameter("rigging_kind", slot + 1)
         running.append(part)
 
 func _baked(parent:Node3D,mesh:ArrayMesh,title:String) -> MeshInstance3D:
@@ -194,6 +205,12 @@ func _line(parent:Node3D,kind:int=0,is_sheet:bool=false) -> MeshInstance3D:
     var shape:=gaff_shape if kind==2 else (sheet_shape if is_sheet else halyard_shape)
     var m:=_add_mesh(parent,shape,"Gaff" if kind==2 else "Line")
     m.material_override=running[kind]
+    if kind == 4:
+        m.set_instance_shader_parameter("sag_ratio", .004)
+    if kind != 2:
+        # Deformation is in metres, but the mesh is unit-radius and _span
+        # scales it to 15–26 mm. Cover the 0.48-m shader deflection cap.
+        m.custom_aabb = AABB(Vector3(-34., -.55, -34.), Vector3(68., 1.1, 68.))
     return m
 
 func _sheave(parent:Node3D) -> MeshInstance3D:
@@ -204,8 +221,18 @@ func _sheave(parent:Node3D) -> MeshInstance3D:
 
 func _span(rod:MeshInstance3D,start:Vector3,end:Vector3,radius:float) -> void:
     var axis:=end-start
-    var n:=axis.normalized()
-    var tangent:=n.cross(Vector3.RIGHT if absf(n.x)<.95 else Vector3.FORWARD).normalized()
+    var length_sq := axis.length_squared()
+    rod.visible = length_sq > .00000001
+    if not rod.visible:
+        return
+    var n := axis / sqrt(length_sq)
+    # Transport the last radial reference instead of switching between world
+    # axes at a magic angle (which snaps the visible lay through a quarter-turn).
+    var reference := rod.transform.basis.x.normalized()
+    var tangent := reference - n * n.dot(reference)
+    if tangent.length_squared() < .0001:
+        tangent = n.cross(Vector3.RIGHT if absf(n.x) < .8 else Vector3.FORWARD)
+    tangent = tangent.normalized()
     rod.transform=Transform3D(Basis(tangent*radius,axis,tangent.cross(n)*radius),(start+end)*.5)
 
 func _mast(idx:int) -> void:
@@ -307,6 +334,9 @@ func _runners(mast:Mast,index:int,angle:float,drive:float) -> void:
         var collar:=foot.lerp(head,.049)
         _span(mast.stays[j],head,collar,.017)
         _span(mast.lanyards[j],foot,collar,.026)
+        # Weather runners carry load. The eased leeward runner can bow, but
+        # never drapes a great loop: its almost vertical lead sheds most sag.
+        mast.stays[j].set_instance_shader_parameter("sag_ratio", lerpf(.003, .042, ease))
 
 func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:float,storm:float) -> void:
     var full:=.041+.959*smoothstep(.0,.724,trim)
@@ -361,7 +391,14 @@ func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:f
             var line:=jib.sheets[j]
             var lead:=_rail(-3.527+1.493*i,sign_x)
             _span(line,clew,lead,.016)
-            line.set_instance_shader_parameter("drop",.045+.297*smoothstep(-.65,.74,-sign_x*wind))
+            # The loaded sheet leads to the clew side; the opposite sheet
+            # eases smoothly through the tack. Bound sag against deck height
+            # at the fairlead so a mostly furled flying jib cannot hang below it.
+            var eased_sheet := smoothstep(-.65, .74, -sign_x * wind)
+            var ratio := lerpf(.010, .064, eased_sheet)
+            var chord := maxf(.01, lead.distance_to(clew))
+            var clearance := .23 * (absf(clew.y - lead.y) + .08)
+            line.set_instance_shader_parameter("sag_ratio", minf(ratio, clearance / chord))
     flag_material.set_shader_parameter("sim_time",t)
     flag_material.set_shader_parameter("orientation",flag)
     flag_material.set_shader_parameter("strength",.547+storm*.41)
