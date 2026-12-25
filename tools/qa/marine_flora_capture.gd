@@ -23,8 +23,8 @@ func run()->void:
 	game.water.advance(game.nav.time,game.nav.sea)
 	game.nav.buoyancy(0.,game.water.surface)
 	game.draw_world(0.)
-	var flora=preload("res://code/marine_flora.gd").new()
-	game.add_child(flora)
+	# Inspect the live patch; a second identical batch would z-fight and double the draw.
+	var flora=game.flora
 	var site:Array=flora.populate(Vector2i(0,-1))
 	var chosen:Vector2=flora.site_position(site[0])
 	var best:=-1.

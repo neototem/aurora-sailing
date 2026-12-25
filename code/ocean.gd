@@ -232,18 +232,60 @@ func translate_domain(shift:Vector2):
  last_stern-=shift
  mat.set_shader_parameter("stern",track_uniform)
 
-# Sample closer to the skin than buoyancy does. Invert the same reduced
-# horizontal chop used near the hull, with a pressure rise at the entrance.
-func skin_height(p:Vector2,plank:Vector3,speed:float)->float:
- var first=sample_layer(p,0)
- var beam=absf(plank.x)
- var compress=.47+.53*smoothstep(2.,7.,beam+maxf(0.,absf(plank.z)-9.))
- var q=p-Vector2(.828*first.x,.754*first.z)*(compress/maxf(1.,amp.x*.694))
- var aft=10.93+plank.z
- var edge=beam-clampf(.318*aft+.33,0.,3.61)
- var vessel=smoothstep(-.21,1.36,aft)*(1.-smoothstep(10.,23.,aft))
- var rise=.39*exp(-edge*edge*.771)*vessel
- return sample_layer(q,0).y+sample_layer(q,1).y+rise*speed+roll_height(p)
+# The skin's final lookup only needs elevation. Bilinear in two slices,
+# lerped in time exactly as sample_layer; do not read the unused X/Z lanes.
+func _skin_swell_y(pos:Vector2)->float:
+ var n:int=N[0]
+ var point:Vector2=(pos+offsets[0])*(float(n)/SIZE[0])-Vector2(.5,.5)
+ var ix:=floori(point.x)
+ var iy:=floori(point.y)
+ var x:=posmod(ix,n)
+ var y:=posmod(iy,n)
+ var x1:=(x+1)%n
+ var y1:=(y+1)%n
+ var u:=point.x-ix
+ var v:=point.y-iy
+ var frame:=floori(frame_index.x)
+ var frac:float=frame_index.x-frame
+ var data:=displacement[0]
+ var total:=0.
+ for j in 2:
+  var base:=((frame+j)%int(FRAMES[0]))*n*n
+  var row:=base+y*n
+  var next:=base+y1*n
+  var a:=lerpf(data[(row+x)*4+1],data[(row+x1)*4+1],u)
+  var b:=lerpf(data[(next+x)*4+1],data[(next+x1)*4+1],u)
+  total+=lerpf(a,b,v)*(frac if j else 1.-frac)
+ return (total/255.-.5)*2.*float(CAP[0])*amp.x
+
+# Sample wet paint at the displaced world contact, not on the upright hull
+# plan. Keep all three existing FFT reads: the medium band's horizontal
+# drift also changes where the large swell must be sampled. No GPU readback.
+func skin_height(p:Vector2,plank:Vector3,speed:float,center:Vector2=Vector2.INF,forward:Vector2=Vector2.UP,analytic_share:float=1.)->float:
+ var across:=Vector2(-forward.y,forward.x)
+ var r:=p-center if center!=Vector2.INF else Vector2(plank.x,plank.z)
+ var along:=r.dot(forward)
+ var beam:=absf(r.dot(across))
+ var compress:=.47+.53*smoothstep(2.,7.,beam+maxf(0.,absf(along)-9.))
+ var scale:=Vector2(.828,.754)*(compress/maxf(1.,amp.x*.694))
+ var first:=sample_layer(p,0)
+ var drift:=Vector2(first.x,first.z)*scale
+ var chop:=sample_layer(p-drift,1)
+ drift+=Vector2(chop.x,chop.z)*scale
+ var grid_point:=p-drift
+ var qr:=r-drift
+ var aft:=10.93-qr.dot(forward)
+ beam=absf(qr.dot(across))
+ var edge:=beam-clampf(.318*aft+.33,0.,3.61)
+ var vessel:=smoothstep(-.21,1.36,aft)*(1.-smoothstep(10.,23.,aft))
+ var pressure:=.39*exp(-edge*edge*.771)*vessel
+ var kelvin:=beam-aft*.33
+ var arm:=exp(-.127*kelvin*kelvin)*smoothstep(.5,9.,aft)*(1.-smoothstep(14.,58.,aft))
+ var interference:=arm*(.16*cos(kelvin*2.3)-.061*cos(aft*.87+kelvin*1.42))
+ # The GPU supplies its own near-hull lift on top of the reduced analytic
+ # term. Keep the full pressure envelope as the CPU contact proxy; applying
+ # the shader's reduction to both terms leaves a dry stripe at the entrance.
+ return _skin_swell_y(grid_point)+chop.y+(pressure+interference*analytic_share)*speed+roll_height(p)
 
 # Two gilded stern lamps and screened red/green position lights. Their
 # glints on the water follow the pitch and heel of the hull.
