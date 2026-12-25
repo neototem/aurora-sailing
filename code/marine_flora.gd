@@ -258,48 +258,77 @@ class Morphology:
 		var base:=pts.size()
 		var seg:=4 if coarse else 7
 		var rings:=2 if coarse else 4
+		var lean:=Vector3(at.x,0.,at.z).normalized()*.11
 		for k in range(rings+1):
 			var phi:=PI*k/rings
 			for j in seg:
 				var a:=TAU*j/seg
 				var n:=Vector3(cos(a)*sin(phi),cos(phi),sin(a)*sin(phi))
-				vertex(at+n*Vector3(r,.94*r,r),n,Vector2(float(j)/seg,float(k)/rings),Color(.98,age,.5+.5*n.y))
+				# Slightly pear-shaped pneumatocyst: the neck pinches in, the
+				# rounded crown tilts outboard. Derivative normal includes the lean.
+				var belt:=.92+.17*n.y
+				var horiz:=Vector3(n.x,0.,n.z)
+				var shell:=horiz*belt+Vector3.UP*(1.08*n.y)+lean*n.y
+				var norm_y:=(n.y*belt-.17*(1.-n.y*n.y)-horiz.dot(lean))/1.08
+				vertex(at+shell*r,Vector3(n.x,norm_y,n.z),Vector2(float(j)/seg,float(k)/rings),Color(.98,age,.5+.5*n.y))
 		for k in rings:
 			for j in seg:
 				var a:=base+k*seg+j
 				var b:=base+k*seg+(j+1)%seg
-				if k>0:tri(a,b,a+seg)
-				if k<rings-1:tri(b,b+seg,a+seg)
+				# Godot fronts face clockwise. A reversed bubble lights its
+				# far side, showing a black cap even under open midday sky.
+				if k>0:tri(a,a+seg,b)
+				if k<rings-1:tri(b,a+seg,b+seg)
 	func blade(anchor:Vector3,dir:Vector3,length_:float,w:float,age:float)->void:
 		var side:=dir.cross(Vector3.UP).normalized()
 		var tilt:=rng.randf_range(-.75,.75)
 		var curl:=rng.randf_range(-.030,.034)
 		var kink:=rng.randf_range(-.21,.21)
+		# Reuse the seed draws shared by both LODs: the parent branch, blade
+		# placement and vesicles must not jump when the distance LOD changes.
+		var maturity:=clampf(.62*age+.38*inverse_lerp(-.030,.034,curl),0.,1.)
+		var roll:=tilt*.84
+		var hump:=clampf(.5+kink*.64,.38,.62)
+		var twist:=.64*kink+.24*tilt
 		var base:=pts.size()
 		if coarse:
-			var ctr:=anchor+dir*length_*.48+Vector3.UP*curl
-			var axis:=(side+Vector3.UP*tilt).normalized()
-			var up:=axis.cross(dir).normalized()
-			if up.y<0.:up=-up
-			vertex(anchor,up,Vector2(.5,0.),Color(.5,age,.62))
-			vertex(ctr+axis*w,up,Vector2(1.,.48),Color(.5,age,.75))
-			vertex(anchor+dir*length_+side*kink*length_-Vector3.UP*length_*.13,up,Vector2(.5,1.),Color(.5,age,.90))
-			vertex(ctr-axis*w,up,Vector2(0.,.48),Color(.5,age,.75))
-			tri(base,base+1,base+2);tri(base,base+2,base+3)
+			var ctr:=anchor+dir*length_*hump+side*kink*length_*hump*hump+Vector3.UP*curl
+			var axis:=(side+Vector3.UP*(roll+twist*hump)).normalized()
+			var end:=anchor+dir*length_+side*kink*length_-Vector3.UP*length_*.13
+			# A hinge across the shoulder keeps both coarse triangles aligned
+			# with the leaning sheet, even if its tip curves past one edge.
+			var heel_normal:=axis.cross(ctr-anchor).normalized()
+			var tip_normal:=axis.cross(end-ctr).normalized()
+			var up:=(heel_normal+tip_normal).normalized()
+			vertex(anchor,heel_normal,Vector2(.5,0.),Color(.5,maturity,.62))
+			vertex(ctr+axis*w,up,Vector2(1.,hump),Color(.5,maturity,.75))
+			vertex(end,tip_normal,Vector2(.5,1.),Color(.5,maturity,.90))
+			vertex(ctr-axis*w,up,Vector2(0.,hump),Color(.5,maturity,.75))
+			tri(base,base+3,base+1);tri(base+1,base+3,base+2)
 			return
 		var sections:=7
 		for j in range(sections+1):
 			var t:=float(j)/sections
 			var ctr:=anchor+dir*(t*length_)+side*kink*length_*t*t+Vector3.UP*(curl*sin(t*PI)-length_*.13*t*t)
-			var wid:=w*pow(maxf(.027,sin(t*PI)),.76)*(.86 if j%2==0 else 1.)
-			var cross_axis:=(side+Vector3.UP*(tilt+.38*t)).normalized()
-			var normal:=cross_axis.cross(dir).normalized()
+			# Broad older shoulder, narrower petiole, and two offset shallow
+			# notches rather than a perfectly mirrored serrated spear.
+			var profile:=t*.5/hump if t<hump else .5+.5*(t-hump)/(1.-hump)
+			var wid:=w*pow(maxf(.019,sin(profile*PI)),lerpf(.89,.65,maturity))
+			var shoulder:=sin(t*PI)
+			var cross_axis:=(side+Vector3.UP*(roll+twist*t+.19*sin(t*PI+kink*5.))).normalized()
+			# Differentiate the curved centreline, not its flat chord:
+			# one wet highlight should not run unchanged to the drooping tip.
+			var tangent:=dir+side*(2.*kink*t)+Vector3.UP*(PI*curl*cos(PI*t)/length_-.26*t)
+			var normal:=cross_axis.cross(tangent).normalized()
 			if normal.y<0.:normal=-normal
 			for k in 3:
 				var s:=k-1.
-				var fold:=wid*absf(s)*.22
-				var n:=(normal+cross_axis*s*.22).normalized()
-				vertex(ctr+cross_axis*s*wid-normal*fold,n,Vector2(k*.5,t),Color(.50,age,.62+.28*t))
+				var notch:=.91 if (j+2*k)%3==0 else 1.
+				var span:=wid*notch*(1.+s*kink*.57*shoulder)
+				var camber:=.16+.17*maturity+.11*sin(t*PI+tilt)
+				var fold:=span*absf(s)*camber
+				var n:=(normal+cross_axis*s*camber).normalized()
+				vertex(ctr+cross_axis*s*span-normal*fold,n,Vector2(k*.5,t),Color(.50,maturity,.62+.28*t))
 			if j==0:continue
 			var a:=base+3*(j-1)
 			tri(a,a+3,a+1);tri(a+1,a+3,a+4);tri(a+1,a+4,a+2);tri(a+2,a+4,a+5)

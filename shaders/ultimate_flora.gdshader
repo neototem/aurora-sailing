@@ -87,29 +87,55 @@ void vertex(){
  vec3 n=normalize(cross(b-c,a-c)); if(n.y<0.) n=-n;
  // Rotor lift and subduction are tied to nav.time, not wall-clock TIME.
  float immersion=storm*(.035+.10*pow(.5+.5*sin(clock*.57+id),3.))+wash*.36;
- float height=VERTEX.y+.018-immersion;
+ // Buoyant vesicles support the branch; the heavier lamina dips into
+ // the interface rather than every exposed segment reading at one level.
+ float tissue_dip=.007*smoothstep(.25,.48,COLOR.r)*(1.-smoothstep(.52,.8,COLOR.r));
+ float height=VERTEX.y+.014-tissue_dip-immersion;
  VERTEX=surf+n*height;
  NORMAL=normalize(vec3(NORMAL.x+n.x*max(0.,NORMAL.y),NORMAL.y,NORMAL.z+n.z*max(0.,NORMAL.y)));
  submerged=clamp(.5-height*12.,0.,1.);
 }
 void fragment(){
- float age=clamp(COLOR.g*.76+pigment*.24,0.,1.);
- vec3 olive=mix(vec3(.064,.095,.020),vec3(.215,.12,.032),age);
- vec3 tip=mix(vec3(.19,.235,.048),vec3(.39,.249,.059),age);
+ // Solid, wet, pigmented tissue. Linear reflectances: chlorophyll gives
+ // olive in thicker blades; fucoxanthin makes the shorter tips amber.
+ float age=clamp(COLOR.g*.74+pigment*.26,0.,1.);
+ float wet=smoothstep(.12,.94,submerged);
  bool blade=COLOR.r>.25 && COLOR.r<.75;
- float mid=exp(-abs(UV.x-.5)*24.);
- float lateral=abs(UV.x-.5)*2.;
- float veins=.5+.5*cos(39.*UV.y-7.*lateral);
- float pattern=blade?(.09+.36*UV.y+.38*mid+.15*veins*(1.-lateral)):.20;
- // Small scattered cryptostomata tint the blade without punching alpha holes.
- vec2 cell=floor(UV*vec2(5.,17.));
- float seed=fract(sin(dot(cell,vec2(27.71,54.17))+age)*394.31);
- vec2 spot=fract(UV*vec2(5.,17.))-.5;
- if(blade) pattern-=.15*step(.78,seed)*(1.-smoothstep(.06,.19,length(spot)));
- // Glassy rounded bladders differ from fibrous stipes and folded blades.
- if(COLOR.r>.75) pattern=.72+.20*COLOR.b;
- ALBEDO=mix(olive,tip,pattern)*mix(1.03,.83,submerged)*mix(.87,1.03,COLOR.b);
- ROUGHNESS=mix(blade?.38:.31,.24,submerged);
- SPECULAR=.54;
- BACKLIGHT=blade?ALBEDO*.32:vec3(0.);
+ bool float_body=COLOR.r>.75;
+ vec3 tissue=mix(vec3(.018,.046,.010),vec3(.091,.042,.010),age);
+ vec3 amber=mix(vec3(.067,.106,.020),vec3(.169,.087,.021),age);
+ vec3 pigment_rgb=tissue;
+ float film=.385;
+ BACKLIGHT=vec3(0.);
+ if(blade){
+  float axial=abs(UV.x-.5)*2.;
+  float pixel=min(.50,fwidth(UV.x)*2.);
+  float mid=1.-smoothstep(.032,.16+pixel,axial);
+  mid*=smoothstep(.015,.17,UV.y)*(1.-smoothstep(.77,1.,UV.y));
+  float thin=smoothstep(.28,1.,UV.y)*.28+axial*.19;
+  // Small fertile pits, not painted bright vascular stripes. Filter out
+  // subpixel pits as the camera retreats to avoid glittering windrows.
+  vec2 uv=UV*vec2(3.1,11.)+vec2(age*7.4,pigment*5.8);
+  vec2 cell=floor(uv),f=fract(uv);
+  float h=fract(sin(dot(cell,vec2(23.37,61.19)))*4371.71);
+  vec2 centre=vec2(.25+.5*h,.32+.36*fract(h*19.17));
+  float dots=(1.-smoothstep(.08,.26,distance(f,centre)))
+             *smoothstep(.34,.81,h)*(1.-smoothstep(.11,.55,max(fwidth(uv.x),fwidth(uv.y))));
+  pigment_rgb=mix(tissue,amber,thin+.20*mid)*(1.-.18*dots);
+  // Rib and glossy edge catch the sky; the crinkled lamina stays darker.
+  film=.32+.11*(1.-mid)-.044*axial+.022*dots;
+  BACKLIGHT=pigment_rgb*vec3(.34,.26,.11)*(.42+.58*thin);
+ }else if(float_body){
+  pigment_rgb=mix(tissue,amber,.28+.31*COLOR.b);
+  film=.29;
+ }else{
+  // Stipes are stout pigmented fibres, not pale dry twigs.
+  pigment_rgb=tissue*vec3(.78,.75,.70);
+  film=.43;
+ }
+ // Ocean triangles themselves occlude submerged geometry. Only the wet
+ // contact band here loses some red and specular contrast; no alpha sorting.
+ ALBEDO=pigment_rgb*mix(vec3(1.),vec3(.78,.89,.91),wet)*mix(.92,1.02,COLOR.b);
+ ROUGHNESS=max(.24,film-.037*wet);
+ SPECULAR=mix(.31,.20,wet);
 }
