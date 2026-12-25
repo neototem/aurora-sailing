@@ -3,6 +3,10 @@ extends Node3D
 ## deformation, spray trajectories and the boat without blocking menu events.
 const RENDER_QUALITY = preload("res://code/render_quality.gd")
 const HUD_STEP := 1.0 / 30.0
+# Leave the reflected scene active while incremental sky radiance settles
+# after a paused camera/light/quality change, then stop the redundant pass.
+const REFLECTION_SETTLE_FRAMES := 24
+var reflection_settle_frames := 0
 var hud_elapsed := 0.0
 var authored_sun_angle := 0.0
 var nav = preload("res://code/navigation.gd").new()
@@ -47,6 +51,13 @@ func _ready() -> void:
 	nav.buoyancy(0.,water.surface)
 	draw_world(0.)
 	instruments()
+	get_viewport().size_changed.connect(_on_viewport_size_changed, CONNECT_DEFERRED)
+
+func _on_viewport_size_changed() -> void:
+	if paused:
+		# The simulation clock is frozen, but the projection/aspect must follow
+		# a window resize or fullscreen change, including the planar reflection.
+		draw_world(0.)
 
 func read_settings() -> void:
 	var cfg:=ConfigFile.new()
@@ -68,6 +79,16 @@ func apply_quality() -> void:
 	water.quality(quality)
 	sky.quality(quality)
 	RENDER_QUALITY.apply(get_viewport(), sky.sun, quality, authored_sun_angle)
+	_refresh_reflection_activity()
+
+func _sync_reflection_activity() -> void:
+	var update_mode := SubViewport.UPDATE_ALWAYS if quality > 0 and (not paused or reflection_settle_frames > 0) else SubViewport.UPDATE_DISABLED
+	if water.mirror.render_target_update_mode != update_mode:
+		water.mirror.render_target_update_mode = update_mode
+
+func _refresh_reflection_activity() -> void:
+	reflection_settle_frames = REFLECTION_SETTLE_FRAMES if paused and quality > 0 else 0
+	_sync_reflection_activity()
 
 func action(cmd:String) -> void:
 	match cmd:
@@ -99,6 +120,7 @@ func action(cmd:String) -> void:
 		"hide": hidden=not hidden
 	camera.dragging=false
 	if paused: draw_world(0.)
+	else: _sync_reflection_activity()
 	instruments()
 
 func _input(event:InputEvent) -> void:
@@ -139,10 +161,11 @@ func draw_world(dt:float) -> void:
 	camera.place(dt,ship,nav,water.surface)
 	water.update_view(camera,nav.pos,nav.fwd,nav.speed)
 	spray.update_spray(dt,nav.time,ship,nav.speed,nav.storm,nav.air_velocity(),camera,water.surface)
+	_refresh_reflection_activity()
 
 func instruments() -> void:
 	ui.display_state({"heading":nav.heading,"speed":nav.speed,"wind_dir":nav.wind_dir,
-		"wind":nav.wind,"trim":nav.trim,"miles":nav.miles,"weather":nav.weather,
+		"wind":nav.wind,"helm":nav.helm_readings(),"trim":nav.trim,"miles":nav.miles,"weather":nav.weather,
 		"light":light_mode,"camera":camera.view,"paused":paused,"muted":muted,
 		"hidden":hidden,"quality":quality})
 
@@ -152,6 +175,10 @@ func _process(dt:float) -> void:
 		var turn:=float(Input.is_physical_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT))-float(Input.is_physical_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
 		var sheet:=float(Input.is_physical_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP))-float(Input.is_physical_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN))
 		drive(dt,turn,sheet)
+	if paused and reflection_settle_frames > 0:
+		reflection_settle_frames -= 1
+		if reflection_settle_frames == 0:
+			_sync_reflection_activity()
 	if sound!=null:
 		sound.update_sound(dt,nav.time,nav.speed,nav.wind,nav.storm,nav.canvas,nav.attitude.z,nav.impact,camera.view!=0,muted,paused)
 	# Helm digits need not rebuild every render frame. Discrete controls still

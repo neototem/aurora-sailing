@@ -12,7 +12,15 @@ static func apply(view: Viewport, sun: DirectionalLight3D, requested: int, autho
 	# FSR1's RCAS convention: larger is gentler. Avoid sharpening foam noise.
 	view.fsr_sharpness = 0.55
 	view.msaa_3d = [Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X][tier]
-	view.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if tier == 0 else Viewport.SCREEN_SPACE_AA_DISABLED
+	# 4x MSAA handles geometry coverage, but subpixel diagonal rigging and
+	# authored shader edges still stair-step. High adds measured spatial SMAA
+	# without temporal history; keep the cheaper profiles unchanged.
+	if tier == 0:
+		view.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+	elif tier == 2 and forward_plus:
+		view.screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA
+	else:
+		view.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 	view.anisotropic_filtering_level = [Viewport.ANISOTROPY_4X, Viewport.ANISOTROPY_8X, Viewport.ANISOTROPY_16X][tier]
 
 	# The only shadow-casting sun tracks a single ship. Keep its shadow range

@@ -23,7 +23,15 @@ var cross_state := Vector4.ZERO # phase0, phase1, amplitude0, amplitude1
 var mirror=SubViewport.new()
 var flip=Camera3D.new()
 var track=PackedVector4Array()
-var last_track=-1.
+# Slot 0 is live; subsequent stations were deposited at a fixed cadence.
+# Keep world positions, not hull-relative offsets, so a tack leaves a curved wake.
+const TRACK_INTERVAL := .54
+const WAKE_STERN := 9.903 # aft extent of ship.res at its design waterline
+var track_uniform := PackedVector4Array()
+var last_track := -1.
+var last_view_time := -1.
+var last_stern := Vector2.ZERO
+var last_wake_strength := 0.
 var quality_level=2
 
 func volume(bytes:PackedByteArray,n:int,frames:int)->ImageTexture3D:
@@ -69,6 +77,7 @@ func _ready():
  flip.current=true
  mat.set_shader_parameter("mirror",mirror.get_texture())
  track.resize(24)
+ track_uniform.resize(24)
  quality(2)
 
 func grid(res:int):
@@ -159,27 +168,15 @@ func update_view(cam:Camera3D,center:Vector2,forward:Vector2,speed:float):
  mat.set_shader_parameter("origin",center)
  mat.set_shader_parameter("heading",forward)
  mat.set_shader_parameter("boat_speed",speed)
- var wake_strength=clampf(speed*.205,0.,1.12)
- if last_track<0.:
-  for i in 24:
-   var age=.54*i
-   var pt=center-forward*(8.61+speed*age)
-   track[i]=Vector4(pt.x,pt.y,sea_clock-age,wake_strength)
-  last_track=sea_clock
- if sea_clock-last_track>.54:
-  for i in range(23,0,-1):
-   track[i]=track[i-1]
-  last_track=sea_clock
- var stern=center-forward*8.61
- track[0]=Vector4(stern.x,stern.y,sea_clock,wake_strength)
- var timed=track.duplicate()
- for i in 24:
-  timed[i].z=sea_clock-track[i].z
- mat.set_shader_parameter("stern",timed)
+ update_wake(center,forward,speed)
  if quality_level<1:return
- var view_size=get_viewport().get_visible_rect().size
- var w=clampi(roundi(view_size.x*.68),384,1280) if quality_level==2 else 640
- var new_size=Vector2i(w,maxi(64,roundi(w*view_size.y/maxf(view_size.x,1.))))
+ # canvas_items reports design coordinates (e.g. 1600 at a real 960 px).
+ # Allocate reflection pixels against the rendered target, not UI layout units.
+ var viewport:=get_viewport()
+ var pixel_extent:=Vector2i(viewport.get_visible_rect().size)
+ if viewport is Window: pixel_extent=(viewport as Window).size
+ elif viewport is SubViewport: pixel_extent=(viewport as SubViewport).size
+ var new_size:=reflection_extent(pixel_extent,quality_level)
  if mirror.size!=new_size:mirror.size=new_size
  var eye=cam.global_position
  var axis=cam.global_basis
@@ -194,3 +191,39 @@ func update_view(cam:Camera3D,center:Vector2,forward:Vector2,speed:float):
  flip.look_at(eye+aim,top)
  var projection=flip.get_camera_projection()*Projection(flip.global_transform.affine_inverse())
  mat.set_shader_parameter("reflected_clip",projection)
+
+
+static func reflection_extent(pixel_extent:Vector2i,quality_id:int)->Vector2i:
+ var width:=clampi(roundi(pixel_extent.x*.68),384,1280) if quality_id==2 else 640
+ return Vector2i(width,maxi(64,roundi(width*float(pixel_extent.y)/maxf(pixel_extent.x,1.))))
+
+func update_wake(center:Vector2,forward:Vector2,speed:float):
+ var tip := center-forward*WAKE_STERN
+ var strength := clampf(speed*.205,0.,1.12)
+ var dt: float = sea_clock-last_view_time
+ if last_view_time<0.:
+  # Initial scene is already moving; seed the water behind the stern.
+  for i in 24:
+   var age := TRACK_INTERVAL*maxi(0,i-1)
+   var pt := tip-forward*maxf(speed,0.)*age
+   track[i]=Vector4(pt.x,pt.y,sea_clock-age,strength)
+  last_track=sea_clock
+ elif dt<-.0001 or dt>1.5 or last_stern.distance_squared_to(tip)>144.:
+  # Do not draw a ribbon across a reset/teleport, nor invent foam before it.
+  for i in 24: track[i]=Vector4(tip.x,tip.y,sea_clock,0.)
+  last_track=sea_clock
+ elif dt>.00001:
+  while sea_clock-last_track>=TRACK_INTERVAL:
+   last_track+=TRACK_INTERVAL
+   var t := clampf((last_track-last_view_time)/dt,0.,1.)
+   var pt := last_stern.lerp(tip,t)
+   for i in range(23,1,-1): track[i]=track[i-1]
+   track[1]=Vector4(pt.x,pt.y,last_track,lerpf(last_wake_strength,strength,t))
+ track[0]=Vector4(tip.x,tip.y,sea_clock,strength)
+ for i in 24:
+  var sample: Vector4 = track[i]
+  track_uniform[i]=Vector4(sample.x,sample.y,maxf(0.,sea_clock-sample.z),sample.w)
+ mat.set_shader_parameter("stern",track_uniform)
+ last_stern=tip
+ last_view_time=sea_clock
+ last_wake_strength=strength

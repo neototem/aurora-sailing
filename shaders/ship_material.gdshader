@@ -78,15 +78,43 @@ void fragment(){
     float depth=.0;
     vec3 glow=vec3(0.);
     if(surface_type==9){
-        // Quarter-sawn teak with a dark edge where each deck plank meets pitch.
-        vec3 timber=texel*vec3(.965,1.01,1.235);
-        c=mix(c,timber,.68);
-        rough=.42+r*.31;
-        depth=.77;
-        // Water fills the softer open pores before covering the whole deck.
-        c*=1.-wet*mix(.15,.32,pool);
-        polish=.09+.43*wet;
-        rough=mix(rough,.30+.12*r,wet*.71);
+        // Break the photographic tile along the swept boards, not across
+        // them. Broad samples are taken at a coarse mip: they describe wood
+        // figure rather than another layer of enlarged parallel pores.
+        float figure=textureLod(wear,uv*vec2(.21,.31)+vec2(.19,.63),5.).r;
+        float phase=smoothstep(.626,.688,figure);
+        // ship.res: the walkable bed has 172 mm planks and U=.873*x.
+        // The swept covering boards/trim have their own UV projection:
+        // leave them continuous. Board IDs never enter the mip gradients.
+        float bed=1.-smoothstep(.009,.035,abs(UV.x-local.x*.873));
+        float board=local.x/.172;
+        float id=floor(board);
+        vec2 offset=fract(vec2(.75488,.56984)*(id+21.));
+        float board_lod=1.-smoothstep(.3,.85,fwidth(board));
+        vec2 scale=vec2(.83,1.09);
+        vec2 cut=uv*scale+vec2(.419,.617)+offset*bed;
+        vec2 dx=dFdx(uv)*scale,dy=dFdy(uv)*scale;
+        vec3 wood=mix(texel,textureGrad(grain,cut,dx,dy).rgb,phase);
+        r=mix(r,textureGrad(wear,cut,dx,dy).r,phase);
+        norm=mix(norm,textureGrad(bump,cut,dx,dy).xy*2.-1.,phase);
+        // Worn teak is silver on the tops of dry fibres; water removes
+        // that pale scatter first, then darkens the open grain beneath it.
+        float wear_top=smoothstep(.625,.69,figure);
+        float pore=1.-smoothstep(.26,.69,r);
+        vec3 timber=wood*vec3(.97,1.02,1.14);
+        float value=dot(timber,vec3(.2126,.7152,.0722));
+        timber=mix(timber,vec3(value*1.04,value*1.03,value*.99),.11+.19*wear_top);
+        c=mix(c,timber,.69);
+        // Slight end-to-end colour difference between separate stock;
+        // a few millimetres of softly rubbed arris, not drawn caulking.
+        float arris=1.-smoothstep(.009,.048,abs(fract(board+.5)-.5));
+        c*=1.+bed*board_lod*((offset.y-.5)*.095+.058*arris*(1.-wet));
+        float soak=clamp(wet*(.68+.51*pore),0.,1.);
+        c=mix(c,c*vec3(.63,.59,.54),soak);
+        c+=vec3(.018,.018,.016)*wear_top*(1.-wet);
+        rough=mix(.60+.23*r,.32+.14*r,soak);
+        depth=mix(.67,.37,soak);
+        polish=.025+.41*wet;
     }else if(surface_type==0){
         // Oiled mahogany, brighter at exposed arrises.
         vec3 varnish=texel*vec3(18.4,31.4,44.);

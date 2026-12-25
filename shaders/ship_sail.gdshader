@@ -103,6 +103,19 @@ float patch(float r,float radius,float pixel) {
     return 1.-smoothstep(radius-w,radius+w,r);
 }
 
+// Low-frequency irregular sizing from the loom. No new texture or baked
+// lighting: the fields live on the sail and do not depend on view or time.
+float bolt_hash(vec2 cell){
+    vec3 p=fract(vec3(cell.xyx)*vec3(.1031,.1030,.0973));
+    p+=dot(p,p.yzx+33.33);
+    return fract((p.x+p.y)*p.z);
+}
+float sizing(vec2 p){
+    vec2 k=floor(p),s=fract(p);
+    s=s*s*(3.-2.*s);
+    return mix(mix(bolt_hash(k),bolt_hash(k+vec2(1.,0.)),s.x),
+               mix(bolt_hash(k+vec2(0.,1.)),bolt_hash(k+vec2(1.)),s.x),s.y);
+}
 void fragment(){
     vec2 uv = UV;
     float width = mix(distance(tack,clew),distance(throat,peak),uv.y);
@@ -149,27 +162,47 @@ void fragment(){
         tail *= patch(abs(ry+.5*hang),.5*hang,aa.y);
         salt_line = 1.-smoothstep(.0,.96,fabric_m.y);
     }
-    vec2 fiber = fabric_m*1.61;
-    float yarn = texture(flax,fiber).g;
-    float tooth = texture(fuzz,fiber).r;
-    float fleck = texture(fuzz,fabric_m*.152+seed).r;
-    float canvas = texture(flax,uv*vec2(1.29,1.97)+seed).g;
-    float tone = 1.+.554*(yarn-.404)+.576*(canvas-.404)+.166*(tooth-.716);
-    tone *= .984+.034*sin(floor(panel)*37.12+seed);
+    // Each bolt is cut from different stock. Its weave is continuous in
+    // metres, not stretched across the entire sail. Different UV offsets
+    // at seams must not enter derivatives or produce spurious coarse mips.
+    vec2 metric=fabric_m*1.61;
+    vec2 dx=dFdx(metric),dy=dFdy(metric);
+    float bolt=floor(panel);
+    vec2 cut=fract(vec2(.367,.713)*(bolt+seed));
+    vec2 fiber=metric+cut;
+    float yarn=textureGrad(flax,fiber,dx,dy).g;
+    float tooth=textureGrad(fuzz,fiber,dx,dy).r;
+    vec2 slope=textureGrad(weave,fiber,dx,dy).xy*2.-1.;
+    // Low-pass the source before using it for large dye/chafe marks. Using
+    // the unfiltered scan here makes giant warp threads run up the sail.
+    float fleck=textureLod(fuzz,fabric_m*.152+seed,5.).r;
+    float canvas=textureLod(flax,uv*vec2(1.29,1.97)+seed,6.).g;
+    float dressing=sizing(fabric_m*vec2(1.58,.71)+seed);
+    float tone=1.+.61*(yarn-.404)+.50*(canvas-.404)+.12*(tooth-.716);
+    tone+=.12*(dressing-.5);
+    tone *= .98+.036*sin(bolt*37.12+seed)*visible_seam;
     float chafe = (1.-smoothstep(.0,.34,hem))+.49*salt_line+.91*reef_bundle;
-    float stain = clamp(chafe*(.14+.76*abs(fleck-.71)),0.,.51);
+    float stain = clamp(chafe*(.09+.12*dressing+.76*abs(fleck-.71)),0.,.51);
     float thick = clamp(.46*overlap+.34*stitching+.53*tape+.39*piping+.54*corner+.35*fan+.48*reef+.64*reef_bundle,0.,1.);
     vec3 base = vec3(.654,.551,.395)*tone;
     base *= 1.-vec3(.53,.77,.95)*stain;
-    base *= 1.-vec3(.39,.48,.53)*thick;
+    // The seam is more opaque in transmitted light, not a dark painted
+    // stripe. In direct light the folded lap has an actual shallow ridge.
+    base *= 1.-vec3(.29,.33,.37)*thick;
     base *= 1.-clamp(.81*eye+.69*tail,.0,.92);
     // Wet flax darkens and the weave lies flatter. Reinforcements keep
     // their relief even when saturated. The weather itself transitions
     // continuously in navigation.gd, so this needs no extra animation.
     float damp = clamp(storm*(.61+.30*tooth),0.,1.);
     ALBEDO = base*mix(vec3(1.),vec3(.76,.775,.795),damp);
-    NORMAL_MAP = texture(weave,fiber).rgb;
-    NORMAL_MAP_DEPTH = mix(.65,.42,damp)+.10*thick;
+    // Signed cross-slope of the two selvedges. Integrate each over the
+    // pixel footprint and fade with the existing panel LOD. This creates
+    // a highlight/shadow pair that follows the light, not fixed ink.
+    float lap=(stripe(seam_x+.018,.005,aa.x)-stripe(seam_x-.018,.005,aa.x))*visible_seam;
+    vec2 cloth_slope=slope*mix(.51,.35,damp)+vec2(.18*lap,0.);
+    vec3 cloth_normal=normalize(vec3(cloth_slope,sqrt(max(.06,1.-dot(cloth_slope,cloth_slope)))));
+    NORMAL_MAP=cloth_normal*.5+.5;
+    NORMAL_MAP_DEPTH=1.;
     ROUGHNESS = mix(.67+.23*tooth,.49+.21*tooth,damp);
     SPECULAR = .163;
     // Transmission is a linear RGB transmittance (not extra emission).

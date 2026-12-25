@@ -52,6 +52,21 @@ var _sway := 0.0       # through-water sideways speed, m/s
 var _boom_rate := 0.0
 var _tack := -1.0      # deadband keeps the selected side on a dead run
 var _heel := 0.0
+var _cloth_load := 1.0 # aerodynamic fill, not the amount of sail hoisted
+var _backed := false
+
+func _apparent_flow() -> Vector2:
+	var rel := wind_dir-heading
+	return Vector2(wind*cos(rel)-speed, wind*sin(rel)-_sway)
+
+## The vane points to the wind source. Screen space is (starboard, astern);
+## this uses the same air and through-water velocities as the rig.
+func helm_readings() -> Dictionary:
+	var flow := _apparent_flow()
+	var vane := Vector2(-flow.y,flow.x)
+	return {"wind_from":vane, "angle":atan2(vane.x,-vane.y), "load":_cloth_load,
+		"canvas":canvas, "backed":_backed, "rudder":rudder,
+		"leeway":atan2(_sway,maxf(speed,.01))}
 
 func air_velocity() -> Vector3:
 	return Vector3(sin(wind_dir),0.,-cos(wind_dir))*wind
@@ -79,8 +94,7 @@ func advance(dt:float, turn:float, sheet:float) -> void:
 	rudder = lerpf(rudder,clampf(turn,-1.,1.),1.-exp(-dt*3.97))
 
 	# Apparent airflow includes the vessel's forward AND lateral velocity.
-	var rel := wind_dir-heading
-	var flow := Vector2(wind*cos(rel)-speed, wind*sin(rel)-_sway)
+	var flow := _apparent_flow()
 	var apparent_speed := flow.length()
 	var unit := flow / maxf(apparent_speed,.001)
 	var awa := atan2(absf(flow.y),-flow.x) # 0 = head to wind, PI = dead run
@@ -105,12 +119,24 @@ func advance(dt:float, turn:float, sheet:float) -> void:
 		separation = 1.
 	var lift := lerpf(clampf(4.6*incidence,-1.22,1.22),1.72*incidence*along_cloth,separation)
 	var drag := .045+.085*lift*lift+1.68*incidence*incidence*separation
-	var pressure := .0053*apparent_speed*apparent_speed*canvas
+	# When the bow crosses the wind the luff flutters before pressure
+	# rebuilds. A gybing boom can still be held on the previous side.
+	# Keep some drag on slack cloth, never delay bare-pole windage.
+	var old_side := smoothstep(.04,.64,-boom*_tack)
+	_backed = old_side > .20
+	var load_target := smoothstep(.10,.49,awa)*(1.0-.8*old_side)
+	var fill_rate := 3.8 if load_target < _cloth_load else 1.18
+	_cloth_load = lerpf(_cloth_load,load_target,1.-exp(-dt*fill_rate))
+	lift *= _cloth_load
+	drag = lerpf(.045,drag,.25+.75*_cloth_load)
+	# Rolled rig presents less lateral sail area to the horizontal wind.
+	var heel_projection := lerpf(1.,cos(attitude.z),absf(unit.y))
+	var pressure := .0053*apparent_speed*apparent_speed*canvas*clampf(heel_projection,0.,1.)
 	var force := (Vector2(unit.y,-unit.x)*lift + unit*drag)*pressure
 	# Small bare-pole windage remains when the player strikes the sail.
 	force += unit*(.00024*apparent_speed*apparent_speed)
 	var fill := smoothstep(.035,.39,absf(incidence))*smoothstep(.13,.56,awa)
-	lateral = lerpf(lateral,signf(incidence)*fill,1.-exp(-dt*2.8))
+	lateral = lerpf(lateral,signf(incidence)*fill*_cloth_load,1.-exp(-dt*2.8))
 	_heel = -atan(force.y*1.13) * .67 # righting arm increases with heel
 
 	# Keel resists side-slip much harder than forward motion. Quadratic form
@@ -125,7 +151,12 @@ func advance(dt:float, turn:float, sheet:float) -> void:
 	# weak wind assist under canvas keeps slow-speed tacks recoverable.
 	var steerage := speed/(speed+1.45)
 	var wind_assist := .024*canvas*smoothstep(1.,7.,wind)*(1.-steerage)
-	var commanded_yaw := rudder*(.049*speed*steerage+wind_assist)
+	# At low speed the boat still turns through a larger radius; counting
+	# water speed twice makes an entered light-air tack irrecoverable.
+	# Rate still goes to zero with through-water velocity (apart from
+	# the existing small rig assist), so the rudder cannot spin in place.
+	var rudder_rate := .047*speed*lerpf(.53,1.,steerage)
+	var commanded_yaw := rudder*(rudder_rate+wind_assist)
 	var weather_helm := -.018*clampf(force.y,-1.,1.)*steerage
 	yaw_rate = lerpf(yaw_rate,commanded_yaw+weather_helm,1.-exp(-dt*(.72+.19*speed)))
 	var yaw_step := yaw_rate*dt

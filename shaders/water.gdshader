@@ -27,10 +27,18 @@ uniform float windward;
 varying vec3 wpos;
 varying vec2 grid;
 varying vec3 froth;
-varying vec2 cross_slope;
+varying vec2 wave_slope;
+varying vec3 wake_coords; // Signed lateral metres, time of deposition, normalized age.
 varying float breaking;
 varying vec3 shaded;
 varying vec3 glitter;
+
+// Derivative of a smoothstep envelope; used to light the actual displaced
+// pressure wave instead of shading a mathematically flat hull reaction.
+float smooth_derivative(float lo,float hi,float x){
+ float u=clamp((x-lo)/(hi-lo),0.,1.);
+ return 6.*u*(1.-u)/(hi-lo);
+}
 
 void vertex(){
  vec3 position=(MODEL_MATRIX*vec4(VERTEX,1.)).xyz;
@@ -45,12 +53,14 @@ void vertex(){
  offset.xz*=vec2(.828,.754)/max(1.,intensity.x*.694);
  vec2 r=p-origin;
  float longitudinal=dot(r,heading);
- float sideways=dot(r,vec2(-heading.y,heading.x));
+ vec2 across=vec2(-heading.y,heading.x);
+ float sideways=dot(r,across);
  float speed=clamp(boat_speed*.195,0.,1.55);
  // Bow pressure wave and diverging Kelvin arms
  float aft=10.93-longitudinal;
  float beam=abs(sideways);
- float edge=abs(beam-clamp(.318*aft+.33,0.,3.61));
+ float contact=beam-clamp(.318*aft+.33,0.,3.61);
+ float edge=abs(contact);
  float vessel=smoothstep(-.21,1.36,aft)*(1.-smoothstep(10.,23.,aft));
  float pressure=.39*exp(-edge*edge*.771)*vessel;
  float kelvin=beam-aft*.33;
@@ -64,21 +74,52 @@ void vertex(){
  vec2 cross_phase=vec2(dot(position.xz,cross_k.xy),dot(position.xz,cross_k.zw))+cross_state.xy;
  position.y+=dot(sin(cross_phase),cross_state.zw);
  vec2 derivative=cos(cross_phase)*cross_state.zw;
- cross_slope=cross_k.xy*derivative.x+cross_k.zw*derivative.y;
+ wave_slope=cross_k.xy*derivative.x+cross_k.zw*derivative.y;
  float trail=0.;
- if(length(r)<119.){
-  vec2 prev=origin-heading*7.8;
+ wake_coords=vec3(0.,0.,1.);
+ if(dot(r,r)<14161.){
+  if(aft>-.21 && aft<58. && beam<28.){
+   float dv=smooth_derivative(-.21,1.36,aft)*(1.-smoothstep(10.,23.,aft))
+           -smoothstep(-.21,1.36,aft)*smooth_derivative(10.,23.,aft);
+   float da=smooth_derivative(.5,9.,aft)*(1.-smoothstep(14.,58.,aft))
+           -smoothstep(.5,9.,aft)*smooth_derivative(14.,58.,aft);
+   float front=exp(-.127*kelvin*kelvin);
+   float oscill=.16*cos(kelvin*2.3)-.061*cos(aft*.87+kelvin*1.42);
+   float dp=-1.542*contact*pressure;
+   float dk=arm*(-.254*kelvin*oscill-.368*sin(kelvin*2.3)+.08662*sin(aft*.87+kelvin*1.42));
+   float dbeam=dp+dk;
+   float daft=.39*exp(-edge*edge*.771)*dv-dp*.318*step(0.,.318*aft+.33)*(1.-step(3.61,.318*aft+.33))
+              -.33*dk+da*front*oscill+arm*.05307*sin(aft*.87+kelvin*1.42);
+   wave_slope+=speed*(across*sign(sideways)*dbeam-heading*daft);
+  }
+  // The nearest deposited segment supplies both width and material coordinates.
+  // Interpolate age *along* it: whitening no longer jumps every station or
+  // slews around old water when today's heading changes.
+  vec4 prev=vec4(stern[0].xy+heading*.7,0.,stern[0].w);
+  float best=150.;
+  vec4 hit=vec4(0.);
   for(int i=0;i<24;i++){
-   vec2 q=stern[i].xy;
-   vec2 e=q-prev;
-   vec2 x=position.xz-prev;
-   vec2 d=x-e*clamp(dot(x,e)/max(.001,dot(e,e)),0.,1.);
-   float age=stern[i].z;
-   float width=2.36+age*.69;
-   float strength=(1.-smoothstep(0.,width*width,dot(d,d)))*(1.-smoothstep(.0,14.,age));
-   trail=max(trail,strength*stern[i].w);
+   vec4 q=stern[i];
+   vec2 e=q.xy-prev.xy;
+   float e2=dot(e,e);
+   if(e2>.00001){
+    float t=clamp(dot(position.xz-prev.xy,e)/e2,0.,1.);
+    vec2 d=position.xz-mix(prev.xy,q.xy,t);
+    float d2=dot(d,d);
+    if(d2<best){
+     best=d2;
+     float side=dot(d,vec2(e.y,-e.x))*inversesqrt(e2);
+     hit=vec4(side,mix(prev.zw,q.zw,t),d2);
+    }
+   }
    prev=q;
   }
+  float age=hit.y;
+  float width=2.18+.64*age;
+  float across_wake=sqrt(best)/width;
+  float envelope=1.-smoothstep(.20,1.,across_wake);
+  trail=envelope*(1.-smoothstep(.1,13.,age))*hit.z;
+  wake_coords=vec3(hit.x,clock-age,clamp(age/12.,0.,1.));
  }
  froth=vec3(trail,(pressure*1.73+.38*arm)*speed,exp(-edge*.71)*vessel*speed);
  breaking=(a.w-.5)*.973+(b.w-.5)*.88+(c.w-.5)*.38;
@@ -104,16 +145,19 @@ void fragment(){
  float band_c=1.-smoothstep(.062,.37,footprint);
  vec2 slopes=(A.xy-.5)*intensity.x*.868*band_a;
  slopes+=(B.xy-.5)*intensity.y*.727*medium*band_b;
- slopes+=(C.xy-.5)*intensity.z*.53*nearfield*band_c;
+ // A slender sailing hull leaves partially damped capillary waves, not an
+ // engine plume. Do not damp either wind swell or the bow pressure normal.
+ float slick=1.-.34*clamp(froth.x,0.,1.);
+ slopes+=(C.xy-.5)*intensity.z*.53*nearfield*band_c*slick;
  vec4 texA=texture(detail,p*.251+vec2(.021,.069)*clock);
  vec4 texB=texture(detail,p.yx*.427+vec2(.088,-.013)*clock);
  float wind_noise=(.63+texA.w*.49)*(.39+intensity.z*.61);
- slopes+=(texA.xy-.5+(texB.yx-.5)*.67)*.186*small*wind_noise;
+ slopes+=(texA.xy-.5+(texB.yx-.5)*.67)*.186*small*wind_noise*slick;
  // Preserve normals on the rare, very steep crest.
  float slope_scale=1.303-clamp(breaking,-.185,.319)*1.26;
- slopes+=cross_slope*slope_scale;
+ slopes+=wave_slope*slope_scale;
  vec3 N=normalize(vec3(-slopes.x,slope_scale,-slopes.y));
- N=normalize(mix(N,vec3(0.,1.,0.),smoothstep(145.,1800.,dist)));
+ N=normalize(mix(N,vec3(0.,1.,0.),.88*smoothstep(145.,1800.,dist)));
  vec3 R=reflect(-eye,N);
  float NoV=clamp(dot(N,eye),.003,1.);
  float NoL=clamp(dot(N,to_sun),0.,1.);
@@ -130,7 +174,10 @@ void fragment(){
  ocean+=vec3(.002,.031,.047)*lift+trans*1.42+vec3(.001,.011,.017)*NoL;
  ocean*=mix(vec3(1.),vec3(.63,.667,.763),storm);
  vec3 reflected_sky=radiance(normalize(vec3(R.x,abs(R.y),R.z)),3.68);
- vec3 env=reflected_sky;
+ // A downward ray meets another water face, not a second inverted sky.
+ // Retain broad horizon radiance in shallow troughs before self-occlusion.
+ float trough=smoothstep(.025,.34,-R.y);
+ vec3 env=mix(reflected_sky,reflected_sky*.39+ocean*.61,trough);
  float shadow=0.;
  vec2 transverse=vec2(-heading.y,heading.x);
  vec2 r=wpos.xz-origin;
@@ -142,7 +189,20 @@ void fragment(){
   vec4 v=reflected_clip*vec4(lookup,1.);
   vec2 coords=v.xy/max(.01,v.w)*vec2(.5,-.5)+.5;
   vec2 wobble=vec2(dot(N.xz,vec2(eye.z,-eye.x)),dot(N.xz,eye.xz));
-  coords+=wobble*vec2(.32,.59)*clamp(17./dist,.2,1.7);
+  // Near the waterline a reflected ray travels almost no lateral distance
+  // before hitting the hull. Pin its contact, then gradually release the
+  // distortion as reflected objects recede across the waves. A soft limit
+  // prevents a single steep FFT facet smearing the entire hull silhouette.
+  // Half-beam fit to the baked ship.res Y=0 triangle intersections, not
+  // a generic ellipse. Body stations -9.5..10.5 m fit within 4.4 cm;
+  // the broad easing band accommodates the boat's roll and pitch.
+  float station=clamp(local.y,-9.903,11.048);
+  float half_beam=max(.12,2.72354-station*(.054794+.0179913*station));
+  vec2 gap_axes=vec2(abs(local.x)-half_beam,max(-9.903-local.y,local.y-11.048));
+  float gap=length(max(gap_axes,vec2(0.)));
+  float contact_lock=mix(.16,1.,smoothstep(.05,4.2,gap));
+  vec2 reflection_offset=wobble/(1.+.84*length(wobble));
+  coords+=reflection_offset*vec2(.32,.59)*contact_lock*clamp(17./dist,.2,1.7);
   vec4 reflection=texture(mirror,coords);
   float clipper=smoothstep(.0,.039,min(min(coords.x,coords.y),min(1.-coords.x,1.-coords.y)));
   shadow=clipper*reflection.a*(1.-smoothstep(47.,76.,length(r)));
@@ -179,14 +239,21 @@ void fragment(){
  cap*=smoothstep(.27,1.14,intensity.x)*(.886+.533*storm);
  // Stretch the fresh foam along the ship's motion, then allow breakup
  // into the existing world-space cellular sheet as the wake ages.
- float drag_age=max(.0,10.6-local.y)/max(1.6,boat_speed);
- vec2 filament_uv=local*vec2(.247,.068)+vec2(.014,-.005+boat_speed*.055)*clock;
- vec4 strands=texture(detail,filament_uv+.056*(film.wx-.5));
- float filaments=(strands.a-.51)*.755+(cells.a-.5)*.45;
- float trailing=smoothstep(.0,7.,drag_age);
- float filigree=mix(filaments,(patch-.5)*.74,trailing);
- float bow=(froth.y+.21*froth.z)*mix(.13,1.15,charge)*clamp(1.+.72*filigree,.62,1.30);
- float churn=froth.x*mix(.62,1.05,film.w)*clamp(1.+.42*filigree,.78,1.23);
+ // World-space sheet for old water; oriented coordinates for young foam:
+ // its time of deposition is fixed at any given point on the historic path.
+ float wake_age=clamp(wake_coords.z,0.,1.);
+ vec2 filament_uv=vec2(wake_coords.x*.235,wake_coords.y*.29);
+ vec4 strands=texture(detail,filament_uv+.11*(film.wx-.5)+.042*(cells.xy-.5));
+ float threads=(strands.a-.5)*.66+(cells.a-.5)*.45;
+ float filigree=mix(threads,(patch-.5)*.86,smoothstep(.22,.85,wake_age));
+ float bow=(froth.y+.21*froth.z)*mix(.13,1.15,charge)*clamp(1.+.41*(patch-.5),.75,1.25);
+ // Two turbulent shear edges, with water showing through the quieter centre.
+ // Dissipate surface foam before the subsurface bubble veil clears.
+ float width=2.18+7.68*wake_age;
+ float cross_wake=abs(wake_coords.x)/width;
+ float shear=smoothstep(.11,.48,cross_wake)*(1.-smoothstep(.62,1.,cross_wake));
+ float bands=mix(.79,1.37,shear)+filigree*.86;
+ float churn=froth.x*bands*mix(.72,1.15,film.w)*(1.-.30*wake_age);
  float turbulence=clamp(max(max(churn,bow),cap),0.,1.342);
  float lace=.52*film.z+.31*cells.z+.17*texB.z;
  float density=turbulence+.53*(patch-.5)+.28*(lace-.5);
