@@ -1,9 +1,21 @@
 extends RefCounted
-## All lengths are metres. Compass bearings increase clockwise with north at -Z.
-## Driving forces use apparent wind, the polar uses true wind angle.
+## Metres, seconds, radians. Compass north is world -Z. Body-space vectors
+## below are (forward, starboard); wind_dir is where the air is travelling.
 const WAVE_HEIGHT = [.274, 1.0, 2.34]
 const AIR_SPEED = [3.48, 10.67, 20.6]
-const BASIS_FREQ = Vector3(4.08, 3.27, 2.32)
+const BASIS_FREQ = Vector3(3.8, 2.83, 1.94)
+const DAMPING = Vector3(.83, .70, .54)
+# The nine waterplane probes: bow, stern, centre and three port/starboard pairs.
+const BOW := 8.63
+const STERN := 7.97
+const STATION := 5.31
+const TIP_WEIGHT := .105
+const STATION_WEIGHTS := [.20, .29, .20] # combined port and starboard
+const STATION_BEAMS := [2.05, 2.35, 2.05]
+const LONG_MEAN := TIP_WEIGHT * (BOW - STERN)
+const LONG_VARIANCE := TIP_WEIGHT * (BOW * BOW + STERN * STERN) + .4 * STATION * STATION - LONG_MEAN * LONG_MEAN
+const BEAM_VARIANCE := .4 * 2.05 * 2.05 + .29 * 2.35 * 2.35
+
 var pos := Vector2.ZERO
 var heading := .913
 var yaw_rate := .0
@@ -18,8 +30,8 @@ var miles := 0.
 var time := 4.83
 var trim := 1.
 var canvas := 1.
-var lateral := -1.
-var boom := -.471
+var lateral := -1. # signed canvas fill, also used by the rig
+var boom := -.471  # boom angle from the stern centreline, starboard positive
 var flag := -1.54
 var attitude := Vector3.ZERO # heave, pitch, roll
 var motion := Vector3.ZERO
@@ -29,6 +41,11 @@ var depth_at_stem := 0.
 var fwd := Vector2(sin(heading),-cos(heading))
 var side := Vector2(-fwd.y,fwd.x)
 var log_distance := Vector2i.ZERO
+
+var _sway := 0.0       # through-water sideways speed, m/s
+var _boom_rate := 0.0
+var _tack := -1.0      # deadband keeps the selected side on a dead run
+var _heel := 0.0
 
 func air_velocity() -> Vector3:
 	return Vector3(sin(wind_dir),0.,-cos(wind_dir))*wind
@@ -42,6 +59,8 @@ func select_weather(id:int,instant := false) -> void:
 		first = true
 
 func advance(dt:float, turn:float, sheet:float) -> void:
+	if dt <= 0.0:
+		return
 	time += dt
 	var gust := sin(time*.77+.352*sin(.21*time))*.023+sin(.261*time)*.045
 	var air:float = AIR_SPEED[weather]*(1.+gust)
@@ -49,65 +68,119 @@ func advance(dt:float, turn:float, sheet:float) -> void:
 	wind = lerpf(wind,air,1.-exp(-dt*.721))
 	storm = lerpf(storm,float(weather == 2),1.-exp(-dt*.43))
 	wind_dir = -.26+.103*sin(.112*time)+.16*sin(.051*time)+.019*sin(.392*time)
-	trim = clampf(trim+sheet*dt*.498,0.,1.)
+	trim = clampf(trim+clampf(sheet,-1.,1.)*dt*.498,0.,1.)
 	canvas = lerpf(canvas,trim,1.-exp(-3.42*dt))
+	rudder = lerpf(rudder,clampf(turn,-1.,1.),1.-exp(-dt*3.97))
+
+	# Apparent airflow includes the vessel's forward AND lateral velocity.
 	var rel := wind_dir-heading
-	var along := cos(rel)
-	var across := sin(rel)
-	var apparent := atan2(wind*across,speed-wind*along)
-	var sail_polar := smoothstep(-.91,-.61,along)*(.58+.42*smoothstep(-.808,.154,along))*(1.-.208*smoothstep(.32,1.,along))
-	var drive := (.503+.497*canvas)*canvas
-	# Light steerage in irons allows the player to finish a tack even from rest.
-	var target := minf(8.81,1.717*sqrt(wind))*drive*(.064+.936*sail_polar)
-	target *= 1.-.216*absf(rudder)
-	var rate := .184 if target>speed else (.423 if trim<.21 else .261)
-	speed = lerpf(speed,target,1.-exp(-rate*dt))
-	rudder = lerpf(rudder,turn,1.-exp(-dt*3.97))
-	var yaw := rudder*(.074+.218*smoothstep(.0,4.75,speed))
-	yaw_rate = lerpf(yaw_rate,yaw,1.-exp(-dt*2.18))
-	heading = fposmod(heading+yaw_rate*dt,TAU)
+	var flow := Vector2(wind*cos(rel)-speed, wind*sin(rel)-_sway)
+	var apparent_speed := flow.length()
+	var unit := flow / maxf(apparent_speed,.001)
+	var awa := atan2(absf(flow.y),-flow.x) # 0 = head to wind, PI = dead run
+	if absf(flow.y) > maxf(.22,.07*apparent_speed):
+		_tack = signf(flow.y)
+	var set_angle := clampf((awa-.20)*.65,.052,1.38)
+	var desired_boom := _tack * set_angle * smoothstep(.0,.38,canvas)
+	# Damped boom inertia; old-tack canvas can briefly backwind before it fills.
+	_boom_rate = (_boom_rate+dt*8.6*(desired_boom-boom))/(1.+4.7*dt+8.6*dt*dt)
+	boom += dt*_boom_rate
+	if apparent_speed > .15:
+		flag = lerp_angle(flag,atan2(flow.y,-flow.x),1.-exp(-dt*4.82))
+
+	# Resolve lift and drag into hull coordinates. Attached lift fades into
+	# broadside pressure at high incidence; a following wind still drives by drag.
+	var chord := Vector2(-cos(boom),sin(boom))
+	var normal := Vector2(chord.y,-chord.x)
+	var incidence := unit.dot(normal)
+	var along_cloth := unit.dot(chord)
+	var separation := smoothstep(.23,.76,absf(incidence))
+	if along_cloth < 0.:
+		separation = 1.
+	var lift := lerpf(clampf(4.6*incidence,-1.22,1.22),1.72*incidence*along_cloth,separation)
+	var drag := .045+.085*lift*lift+1.68*incidence*incidence*separation
+	var pressure := .0053*apparent_speed*apparent_speed*canvas
+	var force := (Vector2(unit.y,-unit.x)*lift + unit*drag)*pressure
+	# Small bare-pole windage remains when the player strikes the sail.
+	force += unit*(.00024*apparent_speed*apparent_speed)
+	var fill := smoothstep(.035,.39,absf(incidence))*smoothstep(.13,.56,awa)
+	lateral = lerpf(lateral,signf(incidence)*fill,1.-exp(-dt*2.8))
+	_heel = -atan(force.y*1.13) * .67 # righting arm increases with heel
+
+	# Keel resists side-slip much harder than forward motion. Quadratic form
+	# drag and a smooth wave-drag rise near hull speed replace a speed target.
+	var wave_drag := maxf(0.,speed-5.0)
+	var surge_drag := .012+.0105*speed+.021*wave_drag*wave_drag
+	surge_drag += .039*absf(rudder)*smoothstep(.2,3.8,speed)
+	speed = maxf(0.,(speed+dt*force.x)/(1.+dt*surge_drag))
+	_sway = (_sway+dt*force.y)/(1.+dt*(.42+.15*speed+1.18*absf(_sway)))
+
+	# Authority follows water flow at the rudder, not a fixed turn rate. A
+	# weak wind assist under canvas keeps slow-speed tacks recoverable.
+	var steerage := speed/(speed+1.45)
+	var wind_assist := .024*canvas*smoothstep(1.,7.,wind)*(1.-steerage)
+	var commanded_yaw := rudder*(.049*speed*steerage+wind_assist)
+	var weather_helm := -.018*clampf(force.y,-1.,1.)*steerage
+	yaw_rate = lerpf(yaw_rate,commanded_yaw+weather_helm,1.-exp(-dt*(.72+.19*speed)))
+	var yaw_step := yaw_rate*dt
+	heading = fposmod(heading+yaw_step,TAU)
 	fwd = Vector2(sin(heading),-cos(heading))
 	side = Vector2(-fwd.y,fwd.x)
-	var leeway := (.004+canvas*.017)*wind*across
-	var velocity := fwd*speed+side*leeway
+	# Momentum does not instantly rotate with the hull. Resolve it into
+	# the new frame; the keel, not the heading setter, bends the trajectory.
+	var previous_speed := speed
+	speed = maxf(0.,speed*cos(yaw_step)+_sway*sin(yaw_step))
+	_sway = _sway*cos(yaw_step)-previous_speed*sin(yaw_step)
+	var velocity := fwd*speed+side*_sway
 	pos += velocity*dt
 	miles += dt*velocity.length()/1852.
-	# The sails change tack over a short time instead of flipping at the wind axis.
-	var side_wind := tanh(sin(apparent)*4.43)
-	if absf(across)<.056 and along>0.: side_wind = signf(lateral)*.76
-	lateral = lerpf(lateral,side_wind,1.-exp(-dt*2.14))
-	flag = lerp_angle(flag,apparent,1.-exp(-dt*4.82))
-	boom = lerpf(boom,(.118+.734*smoothstep(-.921,1.12,along))*lateral,1.-exp(-dt*1.97))
 
 func buoyancy(dt:float, water:Callable) -> void:
-	var v := pos+fwd*8.63
+	var v := pos+fwd*BOW
 	var bow:float = water.call(v.x,v.y)
-	v = pos-fwd*7.97
+	v = pos-fwd*STERN
 	var aft:float = water.call(v.x,v.y)
 	var mid:float = water.call(pos.x,pos.y)
-	var port := .0
-	var starboard := .0
-	for k in range(-1,2):
-		var beam := 2.35 if k==0 else 2.05
-		var weight := .47 if k==0 else .265
-		v = pos+fwd*(k*5.31)-side*beam
-		port += water.call(v.x,v.y)*weight
-		v += side*2.*beam
-		starboard += water.call(v.x,v.y)*weight
-	var heel := -lateral*canvas*minf(.229,wind*.0092)+yaw_rate*.237
-	var level := Vector3(.193*(bow+aft)+.162*mid+.226*(port+starboard),
-		atan((bow-aft)/16.60),.701*atan((starboard-port)/4.382)+heel)
+	# Weighted least-squares waterplane. On a planar wave all nine probes
+	# agree on heave and slope; short chop is averaged over the waterline.
+	var height := TIP_WEIGHT*(bow+aft)+.10*mid
+	var fore_moment := TIP_WEIGHT*(BOW*bow-STERN*aft)
+	var beam_moment := 0.
+	for i in 3:
+		var station := float(i-1)*STATION
+		var beam:float = STATION_BEAMS[i]
+		var weight:float = STATION_WEIGHTS[i]
+		var center := pos+fwd*station
+		v = center-side*beam
+		var port:float = water.call(v.x,v.y)
+		v = center+side*beam
+		var starboard:float = water.call(v.x,v.y)
+		var mean_height := .5*(port+starboard)
+		height += weight*mean_height
+		fore_moment += weight*station*mean_height
+		beam_moment += weight*beam*.5*(starboard-port)
+	var slope := (fore_moment-LONG_MEAN*height)/LONG_VARIANCE
+	var pitch := atan(slope)
+	var roll := atan((beam_moment/BEAM_VARIANCE)*cos(pitch))
+	var turn_heel := atan(speed*yaw_rate/9.81)
+	var level := Vector3(height-LONG_MEAN*slope,pitch,roll+_heel+turn_heel)
 	if first:
-		attitude=level
-		motion=Vector3.ZERO
-		depth_at_stem=bow-attitude.x-8.63*sin(attitude.y)
-		first=false
-	var now := bow-attitude.x-8.63*sin(attitude.y)
-	var strike := maxf(0.,now-depth_at_stem)/maxf(dt,.0001)
-	depth_at_stem=now
-	impact = maxf(impact*exp(-dt*5.21),smoothstep(.57,4.36,strike)*smoothstep(-.4,.7,now))
-	motion += dt*BASIS_FREQ*(BASIS_FREQ*(level-attitude)-Vector3(1.47,1.39,1.17)*motion)
+		attitude = level
+		motion = Vector3.ZERO
+		depth_at_stem = bow-attitude.x-BOW*sin(attitude.y)
+		impact = 0.
+		first = false
+	if dt <= 0.:
+		return
+	# Stable implicit spring for heave, pitch and roll (different periods
+	# and damping); it does not gain energy after a dropped frame.
+	var k := BASIS_FREQ*BASIS_FREQ
+	motion = (motion+dt*k*(level-attitude))/(Vector3.ONE+dt*(2.*DAMPING*BASIS_FREQ+dt*k))
 	attitude += dt*motion
+	var immersion := bow-attitude.x-BOW*sin(attitude.y)
+	var entry_rate := (immersion-depth_at_stem)/dt
+	impact = maxf(impact*exp(-dt*5.21),smoothstep(.57,4.36,entry_rate)*smoothstep(-.4,.7,immersion))
+	depth_at_stem = immersion
 
 func pose() -> Transform3D:
 	var axes := Basis(Vector3.UP,-heading)*Basis(Vector3.RIGHT,attitude.y)*Basis(Vector3.BACK,attitude.z)
