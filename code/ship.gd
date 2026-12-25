@@ -312,10 +312,9 @@ func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:f
     var full:=.041+.959*smoothstep(.0,.724,trim)
     var tops:=smoothstep(.724,1.,trim)
     var wind:=clampf(lateral,-1.,1.)
-    # Backwinded canvas loses pressure in irons and flutters before filling
-    # on the opposite tack. Lateral already carries the navigation damping.
-    wind*=smoothstep(-.994,-.717,cos(flag))
-    var eased:=boom*(.135+.865*smoothstep(.0,.48,trim))
+    # Navigation now supplies signed pressure and the actual inertial boom
+    # angle. Do not depower a dead run just because the ensign points forward.
+    var eased:=boom
     wheel.rotation.z=-rudder*2.477
     for i in masts.size():
         var mast:=masts[i]

@@ -1,84 +1,113 @@
 extends Camera3D
-## Horizon-stabilized tracking crane and two ship-mounted viewpoints.
+## Three physical stations, one view: an inertial crane, bow, and helm.
+## Do not tween the eye between stations: that path cuts through the hull.
+const BOW_EYE := Vector3(0.662, 4.196, -8.13)
+const HELM_EYE := Vector3(0.341, 4.469, 9.291)
+const CRANE_BEARING := 0.913
+const HORIZON := Vector3.UP
+
 var view := 0
-var yaw := 0.
-var pitch := 0.
-var orbit := .0
-var tilt := .0
-var zoom := 1.
-var distance_scale := 1.
-var follow := .913
-var base_height := 0.
-var roll := 0.
+var yaw := 0.0
+var pitch := 0.0
+var orbit := 0.0
+var tilt := 0.0
+var zoom := 1.0
+var distance_scale := 1.0
+var follow := CRANE_BEARING
+var base_height := 0.0
+var roll := 0.0
 var snap := true
 var dragging := false
+var _pitch_sea := 0.0
+var _course_lead := 0.0
+var _clearance := 0.0
 
 func _ready() -> void:
-	near = .067
-	far = 3400.
+	near = 0.067
+	far = 3400.0
 	keep_aspect = Camera3D.KEEP_HEIGHT
 	current = true
 
-func choose(mode:int) -> void:
-	view=mode
-	orbit=0.
-	tilt=0.
-	zoom=1.
-	yaw=0.
-	pitch=0.
-	distance_scale=1.
-	dragging=false
-	snap=true
+func choose(mode: int) -> void:
+	view = clampi(mode, 0, 2)
+	orbit = 0.0
+	tilt = 0.0
+	zoom = 1.0
+	dragging = false
+	snap = true
 
-func mouse(e:InputEvent) -> void:
+func mouse(e: InputEvent) -> void:
 	if e is InputEventMouseButton:
-		if e.button_index==MOUSE_BUTTON_LEFT or e.button_index==MOUSE_BUTTON_RIGHT:
-			dragging=e.pressed
-		if e.pressed:
-			if e.button_index==MOUSE_BUTTON_WHEEL_UP: dolly(-1.)
-			if e.button_index==MOUSE_BUTTON_WHEEL_DOWN: dolly(1.)
-	if dragging and e is InputEventMouseMotion:
-		orbit += e.relative.x*(-.0041 if view==0 else .00281)*minf(zoom,1.)
-		tilt += e.relative.y*(.0034 if view==0 else -.0029)*minf(zoom,1.)
-		tilt = clampf(tilt,-.335 if view==0 else -1.14,1.354)
+		if e.button_index == MOUSE_BUTTON_LEFT or e.button_index == MOUSE_BUTTON_RIGHT:
+			dragging = e.pressed
+		if e.pressed and e.button_index == MOUSE_BUTTON_WHEEL_UP:
+			dolly(-e.factor)
+		elif e.pressed and e.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			dolly(e.factor)
+	elif dragging and e is InputEventMouseMotion:
+		var sensitivity := minf(zoom, 1.0)
+		orbit = wrapf(orbit + e.relative.x * (-0.0041 if view == 0 else 0.00281) * sensitivity, -PI, PI)
+		tilt = clampf(tilt + e.relative.y * (0.0034 if view == 0 else -0.0029) * sensitivity,
+				-0.335 if view == 0 else -1.14, 1.354)
 
-func dolly(step:float) -> void:
-	zoom=clampf(zoom*exp(step*.109),.286 if view==0 else .39,2.64 if view==0 else 1.23)
+func dolly(step: float) -> void:
+	zoom = clampf(zoom * exp(step * 0.109), 0.286 if view == 0 else 0.39, 2.64 if view == 0 else 1.23)
 
-func place(dt:float,ship:Node3D,nav,water:Callable) -> void:
-	var fast := 1. if snap else 1.-exp(-dt*17.)
-	var slow := 1. if snap else 1.-exp(-dt*3.48)
-	yaw=lerpf(yaw,orbit,fast)
-	pitch=lerpf(pitch,tilt,fast)
-	distance_scale=lerpf(distance_scale,zoom,1. if snap else 1.-exp(-dt*9.73))
-	follow=lerp_angle(follow,nav.heading,slow)
-	roll=lerpf(roll,nav.attitude.z,slow)
-	base_height=lerpf(base_height,nav.attitude.x,1. if snap else 1.-exp(-dt*1.68))
-	snap=false
-	if view==0:
-		fov=38.0
-		near=.23
-		var dims:=get_viewport().get_visible_rect().size
-		var aspect:=dims.x/maxf(dims.y,1.)
-		var radius:=46.65*distance_scale*clampf(1.46/aspect,1.,2.5)
-		var a:=follow-.913+yaw
-		var elevation:=.012+pitch
-		var center:=ship.global_position
-		var target_height:=lerpf(2.03,9.296,smoothstep(14.,46.,radius))
-		center.y=target_height+base_height*.52
-		# Slight lead room in the direction of travel.
-		center+=Vector3(nav.fwd.x,0.,nav.fwd.y)*.63
-		var delta:=Vector3(-sin(a)*cos(elevation),sin(elevation),cos(a)*cos(elevation))*radius
-		var eye:=center+delta
-		var surface:float=water.call(eye.x,eye.z)
-		eye.y=maxf(eye.y,maxf(.901,surface+.745))
-		look_at_from_position(eye,center,Vector3.UP)
+func _gain(rate: float, dt: float) -> float:
+	return 1.0 if snap else 1.0 - exp(-rate * maxf(0.0, dt))
+
+func place(dt: float, ship: Node3D, nav, water: Callable) -> void:
+	var aim := _gain(19.0, dt)
+	yaw = lerp_angle(yaw, orbit, aim)
+	pitch = lerpf(pitch, tilt, aim)
+	distance_scale = lerpf(distance_scale, zoom, _gain(9.73, dt))
+	follow = lerp_angle(follow, float(nav.heading), _gain(3.48, dt))
+	_course_lead = lerpf(_course_lead, clampf(float(nav.yaw_rate) * 0.42, -0.115, 0.115), _gain(2.3, dt))
+	roll = lerpf(roll, float(nav.attitude.z), _gain(4.0, dt))
+	_pitch_sea = lerpf(_pitch_sea, float(nav.attitude.y), _gain(5.3, dt))
+	base_height = lerpf(base_height, float(nav.attitude.x), _gain(2.4, dt))
+	if view == 0:
+		_crane(dt, ship, nav, water)
 	else:
-		near=.054
-		fov=(66.0 if view==1 else 64.4)*distance_scale
-		var local_eye:=Vector3(.662,4.196,-8.13) if view==1 else Vector3(.341,4.469,9.291)
-		var eye:=ship.to_global(local_eye)
-		var head:=Basis(Vector3.UP,-yaw)*Basis(Vector3.RIGHT,pitch-(.165 if view==1 else .174))
-		var dir:=ship.global_basis*head*Vector3.FORWARD
-		var up:=Vector3.UP.lerp(ship.global_basis.y,.532)
-		look_at_from_position(eye,eye+dir,up)
+		_deck(ship, nav)
+	snap = false
+
+func _crane(dt: float, ship: Node3D, nav, water: Callable) -> void:
+	near = 0.23
+	fov = 38.0
+	var dims := get_viewport().get_visible_rect().size
+	var aspect := dims.x / maxf(dims.y, 1.0)
+	var radius := 46.65 * distance_scale * clampf(1.46 / aspect, 1.0, 2.5)
+	var framing := smoothstep(14.0, 46.0, radius)
+	var azimuth := follow - CRANE_BEARING + yaw
+	var elevation := 0.012 + pitch
+	var center := ship.global_position
+	# At deck level keep the ship in frame; farther out let the sea move around it.
+	center.y = lerpf(2.03, 9.296, framing) + base_height * lerpf(0.85, 0.45, framing)
+	var lead := 0.45 + 1.25 * smoothstep(0.0, 8.0, float(nav.speed))
+	var course := float(nav.heading) + _course_lead
+	center += Vector3(sin(course), 0.0, -cos(course)) * lead
+	var offset := Vector3(-sin(azimuth) * cos(elevation), sin(elevation), cos(azimuth) * cos(elevation)) * radius
+	var eye := center + offset
+	# Rise immediately over a crest; release slowly on its far side. Never pass
+	# the lens through the water just to achieve a smooth camera trajectory.
+	var water_floor := maxf(0.82, float(water.call(eye.x, eye.z)) + 0.78)
+	var lift := maxf(0.0, water_floor - eye.y)
+	_clearance = maxf(lift, lerpf(_clearance, lift, _gain(3.8, dt)))
+	eye.y += _clearance
+	look_at_from_position(eye, center, HORIZON)
+
+func _deck(ship: Node3D, nav) -> void:
+	near = 0.054
+	# Wheel zooms the lens rather than translating the eye through deck fittings.
+	# Linear focal length ratios correspond to tan(FOV/2), not degrees.
+	var base_fov := 66.0 if view == 1 else 64.4
+	fov = rad_to_deg(2.0 * atan(tan(deg_to_rad(base_fov) * 0.5) * distance_scale))
+	var eye := ship.to_global(BOW_EYE if view == 1 else HELM_EYE)
+	# The feet follow the real deck rigidly, but a sailor stabilizes their gaze
+	# against high-frequency pitch and heel. Do not invent independent head bob.
+	var course := Basis(HORIZON, -float(nav.heading))
+	var vessel := course * Basis(Vector3.RIGHT, _pitch_sea * 0.64) * Basis(Vector3.BACK, roll * 0.36)
+	var neck := Basis(HORIZON, -yaw) * Basis(Vector3.RIGHT, pitch - (0.165 if view == 1 else 0.174))
+	var pose := (vessel * neck).orthonormalized()
+	global_transform = Transform3D(pose, eye)

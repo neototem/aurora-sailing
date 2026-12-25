@@ -66,8 +66,12 @@ void fragment(){
     float r=texture(wear,uv).r;
     vec2 norm=texture(bump,uv).xy*2.0-1.0;
     float patina=texture(wear,vec2(local.z*.31,local.x*.17+local.y*.44)).r;
-    float tide=1.0-smoothstep(.12,1.25,world.y+(patina-.46)*.21);
-    float wet=clamp(tide+.75*wet_weather,0.,1.);
+    // A persistent hull stain belongs to the boat, not to a flat world-space
+    // water plane. Keep only a fraction of the immediate moving splash film.
+    float pool = smoothstep(.28,.77,.56*patina+.44*r);
+    float tide=1.-smoothstep(.08,1.14,world.y+(pool-.5)*.31);
+    float rain=clamp(wet_weather,0.,1.);
+    float wet=max(.72*tide,rain*mix(.46,.94,pool));
     float rough=.52;
     float metallic=0.0;
     float polish=0.;
@@ -79,8 +83,10 @@ void fragment(){
         c=mix(c,timber,.68);
         rough=.42+r*.31;
         depth=.77;
-        c*=1.0-.19*wet;
-        polish=.12+.4*wet;
+        // Water fills the softer open pores before covering the whole deck.
+        c*=1.-wet*mix(.15,.32,pool);
+        polish=.09+.43*wet;
+        rough=mix(rough,.30+.12*r,wet*.71);
     }else if(surface_type==0){
         // Oiled mahogany, brighter at exposed arrises.
         vec3 varnish=texel*vec3(18.4,31.4,44.);
@@ -104,13 +110,15 @@ void fragment(){
             metallic=.41*strap+.5*pin;
         }
     }else if(surface_type==1){
-        // Brass flashes at grazing angles, darker where handling has worn it.
-        metallic=.873;
-        c=mix(vec3(.726,.365,.091),vec3(.956,.707,.279),COLOR.g);
-        c=mix(c,vec3(.255,.224,.105),smoothstep(.688,.83,r)*.75);
-        rough=.173+.207*patina;
-        depth=.166;
-        polish=.231;
+        // Tarnish is a rough dielectric layer over brass. Leaving it gold
+        // and metallic in the reflections makes old fittings look painted.
+        float oxide=smoothstep(.56,.83,.46*r+.54*patina);
+        vec3 alloy=mix(vec3(.73,.456,.19),vec3(.94,.715,.39),COLOR.g);
+        c=mix(alloy,vec3(.108,.114,.069),oxide*.83);
+        metallic=mix(.98,.22,oxide);
+        rough=mix(.205+.115*r,.57,oxide);
+        depth=.055+.11*oxide;
+        polish=.06+.15*wet;
     }else if(surface_type==2){
         c=vec3(.014,.037,.052);
         metallic=.61;
@@ -134,10 +142,16 @@ void fragment(){
         // Marine enamel: let the strakes and the residual wood grain show through.
         float paint=clamp(dot(texel,vec3(.51,2.98,.663)),.16,1.7);
         c=mix(c,vec3(.012,.041,.065),.28)*(.718+.554*paint);
-        c*=1.-.195*wet;
-        rough=.292+.193*r-.047*wet;
+        float hull_band=1.-smoothstep(.12,1.24,local.y+(pool-.5)*.52);
+        wet=max(wet,.66*hull_band);
+        // A discontinuous salt bloom just above the usual wet line; fade it
+        // once washed by rain, rather than drawing a white outline.
+        float salt=4.*hull_band*(1.-hull_band)*pool*(1.-wet)*(1.-rain);
+        c*=1.-.22*wet;
+        c=mix(c,vec3(.39,.385,.342),.064*salt);
+        rough=.292+.193*r-.047*wet+.13*salt;
         depth=.296;
-        polish=.36+.571*wet;
+        polish=.30+.60*wet;
     }else if(surface_type==6){
         c*=.71+patina;
         metallic=.39;
@@ -153,11 +167,18 @@ void fragment(){
         polish=.34;
         depth=.156;
     }
-    NORMAL=timber_normal(n,VERTEX,uv,depth*norm);
+    vec3 finish_normal=timber_normal(n,VERTEX,uv,depth*(1.-.23*wet)*norm);
+    // Grow the reflection lobe when the projected microfacets become
+    // subpixel. This curbs flashing highlights along wet rails and brass.
+    vec3 nx=dFdx(finish_normal), ny=dFdy(finish_normal);
+    float variance=min(.026,.18*(dot(nx,nx)+dot(ny,ny)));
+    float base_rough=clamp(rough*(1.-.258*wet),.061,.94);
+    float coat_rough=.246-.098*wet;
+    NORMAL=finish_normal;
     ALBEDO=c;
     METALLIC=metallic;
     EMISSION=glow;
-    ROUGHNESS=clamp(rough*(1.0-.258*wet),.061,.94);
+    ROUGHNESS=sqrt(sqrt(pow(base_rough,4.)+variance));
     CLEARCOAT=polish;
-    CLEARCOAT_ROUGHNESS=.235-.089*wet;
+    CLEARCOAT_ROUGHNESS=sqrt(sqrt(pow(coat_rough,4.)+.65*variance));
 }

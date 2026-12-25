@@ -14,6 +14,8 @@ uniform bool use_mirror=true;
 uniform vec3 phase;
 uniform vec3 intensity;
 uniform float clock;
+uniform vec4 cross_k;      // Wave vectors in world XZ (radians/metre).
+uniform vec4 cross_state;  // XY wrapped phases, ZW amplitudes in metres.
 uniform float boat_speed;
 uniform vec2 heading;
 uniform vec2 origin;
@@ -25,6 +27,7 @@ uniform float windward;
 varying vec3 wpos;
 varying vec2 grid;
 varying vec3 froth;
+varying vec2 cross_slope;
 varying float breaking;
 varying vec3 shaded;
 varying vec3 glitter;
@@ -56,6 +59,12 @@ void vertex(){
  offset.y+=(pressure+interference)*speed;
  offset.xz*=.47+.53*smoothstep(2.,7.,beam+max(0.,abs(longitudinal)-9.));
  position+=offset;
+ // Superimpose independent, long-period swell on the finite FFT tiles.
+ // The CPU evaluates the same two phases at the final world XZ.
+ vec2 cross_phase=vec2(dot(position.xz,cross_k.xy),dot(position.xz,cross_k.zw))+cross_state.xy;
+ position.y+=dot(sin(cross_phase),cross_state.zw);
+ vec2 derivative=cos(cross_phase)*cross_state.zw;
+ cross_slope=cross_k.xy*derivative.x+cross_k.zw*derivative.y;
  float trail=0.;
  if(length(r)<119.){
   vec2 prev=origin-heading*7.8;
@@ -87,15 +96,23 @@ void fragment(){
  float medium=1.-smoothstep(95.,410.,dist);
  float nearfield=1.-smoothstep(25.,152.,dist);
  float small=1.-smoothstep(13.,91.,dist);
- vec2 slopes=(A.xy-.5)*intensity.x*.868;
- slopes+=(B.xy-.5)*intensity.y*.727*medium;
- slopes+=(C.xy-.5)*intensity.z*.53*nearfield;
+ // The animated 3D normal fields have no mip chain. Remove unresolved
+ // slope bands by world-space pixel footprint BEFORE the glint BRDF.
+ float footprint=max(length(dFdx(p)),length(dFdy(p)));
+ float band_a=1.-smoothstep(1.30,7.80,footprint);
+ float band_b=1.-smoothstep(.263,1.58,footprint);
+ float band_c=1.-smoothstep(.062,.37,footprint);
+ vec2 slopes=(A.xy-.5)*intensity.x*.868*band_a;
+ slopes+=(B.xy-.5)*intensity.y*.727*medium*band_b;
+ slopes+=(C.xy-.5)*intensity.z*.53*nearfield*band_c;
  vec4 texA=texture(detail,p*.251+vec2(.021,.069)*clock);
  vec4 texB=texture(detail,p.yx*.427+vec2(.088,-.013)*clock);
  float wind_noise=(.63+texA.w*.49)*(.39+intensity.z*.61);
  slopes+=(texA.xy-.5+(texB.yx-.5)*.67)*.186*small*wind_noise;
  // Preserve normals on the rare, very steep crest.
- vec3 N=normalize(vec3(-slopes.x,1.303-clamp(breaking,-.185,.319)*1.26,-slopes.y));
+ float slope_scale=1.303-clamp(breaking,-.185,.319)*1.26;
+ slopes+=cross_slope*slope_scale;
+ vec3 N=normalize(vec3(-slopes.x,slope_scale,-slopes.y));
  N=normalize(mix(N,vec3(0.,1.,0.),smoothstep(145.,1800.,dist)));
  vec3 R=reflect(-eye,N);
  float NoV=clamp(dot(N,eye),.003,1.);
@@ -109,7 +126,8 @@ void fragment(){
  vec3 trans=vec3(.006,.254,.237)*thickness;
  ocean+=vec3(.002,.031,.047)*lift+trans*1.42+vec3(.001,.011,.017)*NoL;
  ocean*=mix(vec3(1.),vec3(.63,.667,.763),storm);
- vec3 env=radiance(normalize(vec3(R.x,abs(R.y),R.z)),3.68);
+ vec3 reflected_sky=radiance(normalize(vec3(R.x,abs(R.y),R.z)),3.68);
+ vec3 env=reflected_sky;
  float shadow=0.;
  vec2 transverse=vec2(-heading.y,heading.x);
  vec2 r=wpos.xz-origin;
@@ -128,37 +146,54 @@ void fragment(){
   env=mix(env,reflection.rgb*.93,shadow);
  }
  float fresnel=.021+.946*pow(1.-NoV,4.89);
- float horizon=smoothstep(2.,160.,dist);
  env*=vec3(.647,.798,.935)*mix(.684,1.,abs(R.y));
  vec3 color=mix(ocean,env,fresnel)+vec3(.004,.009,.015)*scatter;
  color*=1.-occlusion;
  // Sun glitter with a narrow core and broad lobe.
  vec3 H=normalize(to_sun+eye);
  float NoH=clamp(dot(N,H),.0,1.);
- float spread=.000395+min(.0034,dist*.000008)+.00068*storm;
+ // Convolve the microfacet lobe with the observed normal variation over
+ // this pixel. Unresolved wavelets broaden the sun path instead of blinking.
+ vec3 dx=dFdx(N), dy=dFdy(N);
+ float variance=min(.009,.35*(dot(dx,dx)+dot(dy,dy)));
+ float unresolved=.00085*(1.-band_c)*nearfield+.00055*(1.-band_b)*medium;
+ float spread=.000395+min(.0034,dist*.000008)+.00068*storm+variance+unresolved;
  float distribution=spread/(3.14159*pow(1.-NoH*NoH*(1.-spread),2.));
  float solar=(.027+.27*pow(1.-max(.01,dot(eye,H)),5.))*distribution;
  solar*=smoothstep(-.11,.067,dot(N,to_sun))*(1.-storm)*(1.-shadow);
  solar+=.133*pow(NoH,56.)*scatter*(1.-storm);
  // Foam accumulates where the FFT displacement compresses. Its history
  // persists after the crest breaks and decays independently at each scale.
- vec4 film=texture(detail,p*.063+vec2(-.007,.014)*clock+.032*texB.zy);
- vec4 cells=texture(detail,.118*p+.009*clock+.048*film.ww);
- float breakup=(film.w-.5)*.837+(cells.a-.5)*.543+(texA.z-.5)*.28;
+ // World-space foam drifts through the hull pressure envelope. A wave
+ // only paints white when it entrains air; the full contact line isn't foam.
+ vec2 flow=(B.xy-.5)*.083+(texB.xy-.5)*.033;
+ vec4 film=texture(detail,p*.049+vec2(-.005,.008)*clock+flow);
+ vec2 oblique=vec2(.8*p.x+.6*p.y,-.6*p.x+.8*p.y);
+ vec4 cells=texture(detail,.139*oblique+vec2(-.011,.014)*clock+.073*(film.xy-.5));
+ float patch=.66*film.w+.34*cells.w;
+ float charge=smoothstep(.29,.74,patch+.29*breaking);
  float cap=.54*A.a+.368*B.a+.07*C.a+max(0.,breaking)*1.19;
  cap*=smoothstep(.27,1.14,intensity.x)*(.886+.533*storm);
- float wake=max(froth.x*.933,froth.y+.432*froth.z);
- float turbulence=clamp(max(wake,cap),0.,1.342);
- float air=clamp(turbulence+breakup*.716,0.,1.34);
- float lace=film.z*.45+cells.z*.63+texB.z*.23;
- float bubbles=smoothstep(.748,1.13,air+lace*.412)*smoothstep(.112,.652,turbulence);
+ float bow=(froth.y+.21*froth.z)*mix(.13,1.15,charge);
+ float churn=froth.x*mix(.62,1.05,film.w);
+ float turbulence=clamp(max(max(churn,bow),cap),0.,1.342);
+ float lace=.52*film.z+.31*cells.z+.17*texB.z;
+ float density=turbulence+.53*(patch-.5)+.28*(lace-.5);
+ float edge_width=clamp(fwidth(density),.046,.17);
+ float bubbles=smoothstep(.71-edge_width,.71+edge_width,density)
+               *smoothstep(.13,.68,turbulence);
  bubbles*=1.-smoothstep(93.,422.,dist);
- float foam_bed=smoothstep(.113,.947,turbulence+breakup*.32)*medium;
+ // Low-contrast submerged bubbles linger even between patches of white.
+ float bed=max(max(.71*froth.x,bow),cap);
+ float foam_bed=smoothstep(.16,1.05,bed+.21*(patch-.5))*medium;
  vec3 milk=mix(vec3(.021,.271,.269),vec3(.044,.137,.17),storm);
  color=mix(color,milk,clamp(foam_bed*.494,0.,1.));
  vec3 white=vec3(.542,.687,.761)*(.61+.33*texA.b)+sun_color*NoL*.62;
  color=mix(color,white*mix(1.,.63,storm),bubbles);
  vec3 mist=mix(vec3(.197,.325,.451),vec3(.276,.365,.458),storm)+sun_color*scatter*.237*(1.-storm);
+ // At a grazing view, converge on the scene's own sky radiance, not a
+ // fixed blue rim that remains blue during a sunset or overcast transition.
+ mist=mix(mist,reflected_sky,.94*(1.-smoothstep(.008,.16,abs(eye.y))));
  float far_haze=1.-exp(-max(.0,dist-35.)*(.00118+storm*.00341));
  shaded=mix(color,mist,far_haze);
  glitter=min(vec3(21.),sun_color*solar*(1.-bubbles)*(1.-far_haze));

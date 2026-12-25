@@ -40,7 +40,7 @@ class InstrumentFace extends Control:
 
 	var state: Dictionary = {}
 	var menu := false
-	var ready_at := 0.0
+	var next_gauge_draw := 0.0
 	var hint_until := 0.0
 	var message := ""
 	var message_at := -30.0
@@ -71,7 +71,6 @@ class InstrumentFace extends Control:
 		var now := _seconds()
 		var show_menu := bool(next.paused)
 		if state.is_empty():
-			ready_at = now
 			hint_until = now + 11.0
 		elif not show_menu and not menu and not next.hidden:
 			var msg := ""
@@ -88,6 +87,7 @@ class InstrumentFace extends Control:
 			if not msg.is_empty():
 				message = msg
 				message_at = now
+		var changed := state.is_empty() or menu != show_menu or (not state.is_empty() and bool(state.hidden) != bool(next.hidden))
 		if menu != show_menu:
 			menu = show_menu
 			mouse_filter = MOUSE_FILTER_STOP if menu else MOUSE_FILTER_IGNORE
@@ -98,11 +98,14 @@ class InstrumentFace extends Control:
 			message_at = -30.0
 			if not menu:
 				hint_until = now + 5.0
-		# Keep a snapshot even if the simulation reuses its dictionary.
+		visible = menu or not bool(next.hidden)
+		# The horizon and vessel render at full framerate. Rebuild the compass
+		# and text draw list at instrument rate; hidden means no canvas overdraw.
+		if not visible or (not menu and not changed and now < next_gauge_draw):
+			return
 		state = next.duplicate()
-		visible = menu or not state.hidden
-		if visible:
-			queue_redraw()
+		next_gauge_draw = now + 1.0 / 30.0
+		queue_redraw()
 
 	func _area(i: int) -> Rect2:
 		return zones.get(ITEMS[i], Rect2())
@@ -190,9 +193,16 @@ class InstrumentFace extends Control:
 		draw_rect(rect, Color(key_color, 0.53 * strength), false, 1.0, true)
 		_text(x + key_width * 0.5, y + 18, s, 14, Color(key_color, strength), true, 0.5)
 
-	func _compass(center: Vector2) -> void:
+	# In the simulation wind_dir is where the air travels. A helm vane points
+	# into the apparent wind: subtract the vessel velocity, then reverse.
+	# Screen space uses starboard +X and ahead -Y.
+	func _wind_from() -> Vector2:
+		var relative := float(state.wind_dir) - float(state.heading)
+		var breeze := float(state.wind)
+		return Vector2(-sin(relative) * breeze, cos(relative) * breeze - float(state.speed))
+
+	func _compass(center: Vector2, wind_from: Vector2) -> void:
 		var heading := float(state.heading)
-		var wind := float(state.wind_dir) - heading
 		draw_circle(center, 53, Color(0.017, 0.05, 0.073, 0.20), true, -1, true)
 		draw_arc(center, 53, 0, TAU, 144, Color(BONE, 0.65), 1.1, true)
 		for i in 72:
@@ -204,10 +214,11 @@ class InstrumentFace extends Control:
 		var perp := north.orthogonal()
 		draw_colored_polygon(PackedVector2Array([center + north * 51, center + north * 41 + perp * 3.6, center + north * 41 - perp * 3.6]), BONE)
 		_stroke(center + Vector2(0, -63), center + Vector2(0, -41), BONE, 2.1)
-		var tip := Vector2(sin(wind), -cos(wind))
-		var cross := tip.orthogonal()
-		draw_colored_polygon(PackedVector2Array([center + tip * 65, center + tip * 45 + cross * 7,
-				center + tip * 49, center + tip * 45 - cross * 7]), GOLD)
+		if wind_from.length_squared() > 0.0625:
+			var tip := wind_from.normalized()
+			var wing := tip.orthogonal()
+			draw_colored_polygon(PackedVector2Array([center + tip * 64, center + tip * 50 + wing * 5,
+					center + tip * 53, center + tip * 50 - wing * 5]), GOLD)
 		_text(center.x, center.y - 5, "КУРС", 11, Color(BONE, 0.83), true, 0.5)
 		_text(center.x + 3, center.y + 21, "%03d°" % posmod(roundi(rad_to_deg(heading)), 360), 23, BONE, true, 0.5, true)
 
@@ -225,12 +236,15 @@ class InstrumentFace extends Control:
 		var y := size.y - 65
 		if elapsed < 2.4:
 			var opacity := clampf(minf(elapsed / 0.15, (2.4 - elapsed) / 0.4), 0.0, 1.0)
-			_text(x, y + 19, message, 19, Color(BONE, opacity), true, 1, true)
+			_text(x, y - 54 if size.x < 1420.0 else y + 19, message, 19, Color(BONE, opacity), true, 1, true)
 			return
 		var alpha := clampf((hint_until - now) * 1.4, 0.0, 1.0)
 		if alpha < 0.001:
 			return
-		for pair in [["Пауза", "Esc"], ["Камера", "C"], ["Хвилі", "3", "2", "1"], ["Вітрила", "S", "W"], ["Кермо", "D", "A"]]:
+		if size.x < 1420.0:
+			_text(x, y - 54, "C  ·  Камера     H  ·  Прилади     Esc  ·  Пауза", 14, Color(BONE, alpha), false, 1, true)
+			return
+		for pair in [["Прилади", "H"], ["Пауза", "Esc"], ["Камера", "C"], ["Хвилі", "3", "2", "1"], ["Вітрила", "S", "W"], ["Кермо", "D", "A"]]:
 			var name_str: String = pair[0]
 			_text(x, y + 18, name_str, 15, Color(BONE, alpha), false, 1, true)
 			x -= _width(name_str, 15) + 5
@@ -242,13 +256,14 @@ class InstrumentFace extends Control:
 
 	func _instruments() -> void:
 		draw_set_transform(Vector2(0, size.y), -PI * 0.5)
-		draw_texture_rect(bottom_gradient, Rect2(0, 0, 207, size.x), false)
+		draw_texture_rect(bottom_gradient, Rect2(0, 0, 158, size.x), false)
 		draw_set_transform(Vector2.ZERO)
-		var y := size.y - 88
-		_compass(Vector2(95, y))
-		_reading(179, y, "ХІД", _format(float(state.speed) * 1.9438445), "вуз.")
-		_reading(330, y, "ВІТЕР", _format(state.wind), "м/с")
-		_reading(481, y, "ВІТРИЛА", str(roundi(state.trim * 100.0)), "%")
+		var y := size.y - 76
+		var wind_from := _wind_from()
+		_compass(Vector2(83, y), wind_from)
+		_reading(160, y, "ХІД", _format(float(state.speed) * 1.9438445), "вуз.")
+		_reading(299, y, "ВИМПЕЛЬНИЙ ВІТЕР", _format(wind_from.length()), "м/с")
+		_reading(480, y, "ВІТРИЛА", str(roundi(state.trim * 100.0)), "%")
 		_shortcuts(_seconds())
 
 	func _emblem(origin: Vector2) -> void:

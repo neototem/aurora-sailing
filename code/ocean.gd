@@ -5,6 +5,10 @@ const FRAMES=[170,102,76]
 const SIZE=[208.0,42.0,7.872]
 const PERIOD=[36.,12.44,4.97]
 const CAP=[3.24,.868,.159]
+# Two deep-water swell trains break up the periodic FFT tiling. Wave vectors
+# are in rad/m; their angular frequencies follow omega^2 = g * |k|.
+const CROSS_K0 := Vector2(.016,-.035)
+const CROSS_K1 := Vector2(-.043,-.034)
 const WATER=preload("res://shaders/water.gdshader")
 const DISP=["swells","chop","ripples"]
 const GRAD=["normals_a","normals_b","normals_c"]
@@ -15,6 +19,7 @@ var grids={}
 var sea_clock=0.
 var amp=Vector3.ONE
 var frame_index=Vector3.ZERO
+var cross_state := Vector4.ZERO # phase0, phase1, amplitude0, amplitude1
 var mirror=SubViewport.new()
 var flip=Camera3D.new()
 var track=PackedVector4Array()
@@ -33,6 +38,7 @@ func volume(bytes:PackedByteArray,n:int,frames:int)->ImageTexture3D:
 
 func _ready():
  mat.shader=WATER
+ mat.set_shader_parameter("cross_k",Vector4(CROSS_K0.x,CROSS_K0.y,CROSS_K1.x,CROSS_K1.y))
  for i in 3:
   var file=FileAccess.open("res://art/ocean%d.bin"%i,FileAccess.READ)
   var bytes=N[i]*N[i]*4*FRAMES[i]
@@ -129,10 +135,16 @@ func surface(x:float,z:float)->float:
  var first=sample_layer(p,0)
  var origin=p-Vector2(.828*first.x,.754*first.z)/maxf(1.,amp.x*.694)
  var v=sample_layer(origin,0)
- return v.y+.71*sample_layer(origin,1).y
+ # The shader adds these swells *after* horizontal FFT displacement, so
+ # buoyancy samples their height in the same final world-space coordinates.
+ var cross_height := cross_state.z*sin(p.dot(CROSS_K0)+cross_state.x)
+ cross_height += cross_state.w*sin(p.dot(CROSS_K1)+cross_state.y)
+ return v.y+.71*sample_layer(origin,1).y+cross_height
 
 func advance(time:float,sea:float):
  sea_clock=time
+ cross_state=Vector4(fposmod(-.61444*time,TAU),fposmod(1.71-.73332*time,TAU),.22*sea,.12*sea)
+ mat.set_shader_parameter("cross_state",cross_state)
  amp=Vector3(sea, .18+.797*pow(sea,.862),.11+.774*sqrt(sea))
  var phase=Vector3.ZERO
  for k in 3:

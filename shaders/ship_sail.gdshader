@@ -110,7 +110,12 @@ void fragment(){
     vec2 aa = max(fwidth(uv)*vec2(width,height),vec2(.0001));
     float px = max(aa.x,aa.y);
     float overlap = stripe(seam_x,.021,aa.x);
-    float stitching = stripe(abs(seam_x)-.018,.0026,aa.x);
+    // Individual waxed stitches at deck distance. Above the Nyquist limit
+    // use the mean thread coverage instead of a sparkling dashed line.
+    float stitch_phase = fabric_m.y/.013;
+    float stitch_lod = 1.-smoothstep(.16,.48,fwidth(stitch_phase));
+    float needle = .62+.36*stitch_lod*cos(TAU*stitch_phase);
+    float stitching = stripe(abs(seam_x)-.018,.0026,aa.x)*needle;
     float visible_seam = 1.-smoothstep(.39,.94,fwidth(panel));
     overlap *= visible_seam;
     stitching *= visible_seam;
@@ -155,20 +160,33 @@ void fragment(){
     base *= 1.-vec3(.53,.77,.95)*stain;
     base *= 1.-vec3(.39,.48,.53)*thick;
     base *= 1.-clamp(.81*eye+.69*tail,.0,.92);
-    ALBEDO = base*(1.-.242*storm);
+    // Wet flax darkens and the weave lies flatter. Reinforcements keep
+    // their relief even when saturated. The weather itself transitions
+    // continuously in navigation.gd, so this needs no extra animation.
+    float damp = clamp(storm*(.61+.30*tooth),0.,1.);
+    ALBEDO = base*mix(vec3(1.),vec3(.76,.775,.795),damp);
     NORMAL_MAP = texture(weave,fiber).rgb;
-    NORMAL_MAP_DEPTH = .72;
-    ROUGHNESS = .632+.272*tooth;
+    NORMAL_MAP_DEPTH = mix(.65,.42,damp)+.10*thick;
+    ROUGHNESS = mix(.67+.23*tooth,.49+.21*tooth,damp);
     SPECULAR = .163;
-    // Extra plies at seams and cringles pass less light than plain linen.
-    transmission = vec3(.613,.473,.311)*(1.-.85*thick)*(1.-.42*storm);
+    // Transmission is a linear RGB transmittance (not extra emission).
+    // Treat doubled seams, stacked corner patches and reefed folds as
+    // extra optical depth; nettles and metal cringles are nearly opaque.
+    float plies = 1.+1.15*thick+.55*reef_bundle+.30*damp;
+    transmission = pow(vec3(.66,.55,.40),vec3(plies))
+                   *(1.-.75*clamp(eye+tail,0.,1.));
 }
 
 void light(){
     float incidence = dot(NORMAL,LIGHT);
-    float front = clamp((incidence+.123)*.891,0.,1.);
-    float through = clamp((.126-incidence)*.895,0.,1.);
-    float glow = pow(max(.0,dot(-VIEW,LIGHT)),4.);
-    vec3 scatter = transmission*through*(.791+.409*glow);
-    DIFFUSE_LIGHT += LIGHT_COLOR*ATTENUATION*(front+scatter)/PI;
+    float front = max(incidence,0.);
+    float back = max(-incidence,0.);
+    float grazing = 1.-min(1.,abs(incidence));
+    // A slant path crosses more fibres than light normal to the sheet.
+    // Retain a small wrapped lobe when the cloth is almost edge-on.
+    vec3 path_t = mix(transmission,transmission*transmission,grazing*grazing);
+    float forward_scatter = pow(max(0.,dot(-VIEW,LIGHT)),4.);
+    float wrap = .07*grazing*grazing;
+    vec3 irradiance = (front+wrap) + path_t*back*(.74+.36*forward_scatter);
+    DIFFUSE_LIGHT += LIGHT_COLOR*ATTENUATION*irradiance/PI;
 }

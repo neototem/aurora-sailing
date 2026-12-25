@@ -13,6 +13,8 @@ const COLUMNS := COUNT + 2
 const STEP := 0.04
 const ROWS := 40
 const ROW_FLOATS := COLUMNS * 4
+const SPRAY_BUDGET := 10240
+const RAIN_BUDGET := 15500
 
 var _previous := PackedFloat32Array()
 var _history := PackedFloat32Array()
@@ -28,6 +30,7 @@ var _rain := ShaderMaterial.new()
 var _spray_geom: MultiMeshInstance3D
 var _rain_geom: MultiMeshInstance3D
 var _wind_integral := Vector3.ZERO
+var _key_light: DirectionalLight3D
 
 func _cloud(label: String, count: int, mat: ShaderMaterial, seed_value: int) -> MultiMeshInstance3D:
 	var rng := RandomNumberGenerator.new()
@@ -86,9 +89,35 @@ func _ready() -> void:
 	breakup.generate_mipmaps()
 	_mist.set_shader_parameter("turbulence", ImageTexture.create_from_image(breakup))
 	_rain.shader = RAIN_SHADER
-	_spray_geom = _cloud("Bow spray", 10240, _mist, 956563)
-	_rain_geom = _cloud("Wind driven rain", 15500, _rain, 84213)
+	_spray_geom = _cloud("Bow spray", SPRAY_BUDGET, _mist, 956563)
+	_rain_geom = _cloud("Wind driven rain", RAIN_BUDGET, _rain, 84213)
 	_rain_geom.visible = false
+	# main.gd creates Atmosphere before Weather. Falling back keeps this node
+	# usable on its own in previews and headless tests.
+	_key_light = get_node_or_null("../Atmosphere/Sun") as DirectionalLight3D
+
+func _update_render_state(camera: Camera3D, pivot: Vector3, storm: float) -> void:
+	# Random seeds are independent of instance index, so a stable prefix is an
+	# unbiased sample. Fade its last 64 indices instead of popping whole bands.
+	var screen_scale := clampf(get_viewport().scaling_3d_scale, 0.4, 1.0)
+	var quality := screen_scale * screen_scale
+	var far_mix := smoothstep(38.0, 116.0, camera.global_position.distance_to(pivot))
+	var spray_count := float(SPRAY_BUDGET) * quality * lerpf(1.0, 0.28, far_mix)
+	var rain_count := float(RAIN_BUDGET) * quality * smoothstep(0.16, 0.95, storm)
+	_spray_geom.multimesh.visible_instance_count = ceili(spray_count)
+	_mist.set_shader_parameter("budget", spray_count)
+	_mist.set_shader_parameter("coverage", minf(1.8, sqrt(float(SPRAY_BUDGET) / maxf(1.0, spray_count))))
+	_rain_geom.visible = rain_count >= 1.0
+	_rain_geom.multimesh.visible_instance_count = ceili(rain_count)
+	_rain.set_shader_parameter("budget", rain_count)
+	_rain_geom.global_position = camera.global_position
+	if is_instance_valid(_key_light):
+		var sun := _key_light.global_basis.z.normalized()
+		var c := _key_light.light_color.srgb_to_linear()
+		var tint := Vector3(c.r, c.g, c.b) * clampf(_key_light.light_energy / 3.3, 0.0, 1.25)
+		for mat: ShaderMaterial in [_mist, _rain]:
+			mat.set_shader_parameter("to_sun", sun)
+			mat.set_shader_parameter("key_tint", tint)
 
 func _contact_image() -> Image:
 	return Image.create_from_data(COLUMNS, ROWS, false, Image.FORMAT_RGBAF, _history.to_byte_array())
@@ -134,7 +163,7 @@ func _store(data: PackedFloat32Array, dt: float, reset: bool, velocity: Vector3)
 func update_spray(dt: float, t: float, ship: Node3D, speed: float, storm: float, wind: Vector3, camera: Camera3D, surface: Callable) -> void:
 	# Advance with the simulation clock, including on high refresh displays.
 	if t == _last_clock:
-		_rain_geom.global_position = camera.global_position
+		_update_render_state(camera, _last_pivot, storm)
 		return
 	var step := t - _last_clock
 	var hull := ship.global_transform
@@ -172,10 +201,9 @@ func update_spray(dt: float, t: float, ship: Node3D, speed: float, storm: float,
 	_spray_geom.global_position = pivot
 	_mist.set_shader_parameter("clock", t)
 	_mist.set_shader_parameter("recent", _since_sample)
-	_rain_geom.visible = storm > 0.16
+	_update_render_state(camera, pivot, storm)
+	_wind_integral += wind * step * 0.50
 	if _rain_geom.visible:
-		_rain_geom.global_position = camera.global_position
-		_wind_integral += wind * step * 0.50
 		_rain.set_shader_parameter("drift", _wind_integral)
 		_rain.set_shader_parameter("clock", t)
 		_rain.set_shader_parameter("wind", wind)
