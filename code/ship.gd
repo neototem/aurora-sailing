@@ -20,6 +20,9 @@ const RIG = [
     [1.72,3.95,14.48,17.41,1.06,9.71,21.73],
     [-5.35,3.14,12.76,15.51,.55,6.34,18.58]
 ]
+# As sail is reduced the flying jib rolls away first. Hold the inner
+# staysail open longest to keep the centre of effort nearer the mast.
+const HEADSAIL_SET = [Vector2(.451,.872),Vector2(.207,.629),Vector2(.031,.459)]
 
 class Fabric:
     var material: ShaderMaterial
@@ -47,6 +50,12 @@ class Mast:
     var peak_lift: MeshInstance3D
     var throat_lift: MeshInstance3D
     var throat_rope: MeshInstance3D
+    var peak_block: MeshInstance3D
+    var bridle: Array[MeshInstance3D]=[]
+    var lacing: MultiMesh
+    var bays: int
+    var last_height: float = -1.
+    var last_lift: float = -1.
     var stays: Array[MeshInstance3D]=[]
     var lanyards: Array[MeshInstance3D]=[]
     var tackles: Array[MeshInstance3D]=[]
@@ -65,6 +74,7 @@ class Jib:
     var clew: Vector3
     var sheets: Array[MeshInstance3D]=[]
     var thimble: MeshInstance3D
+    var rolled: MeshInstance3D
 
 var finishes: Array[ShaderMaterial]=[]
 var running: Array[ShaderMaterial]=[]
@@ -73,6 +83,9 @@ var masts: Array[Mast]=[]
 var jibs: Array[Jib]=[]
 var flag_material: ShaderMaterial
 var cloth_grid: ArrayMesh
+var loop_shape: TorusMesh
+var lacing_finish: ShaderMaterial
+var furled_shape: CylinderMesh
 var halyard_shape: CylinderMesh
 var gaff_shape: CylinderMesh
 var sheave_shape: SphereMesh
@@ -84,6 +97,25 @@ func _ready() -> void:
     _prepare_finishes()
     _baked(self,SHIP,"Hull and standing rigging")
     cloth_grid = _grid(72,64)
+    loop_shape = TorusMesh.new()
+    loop_shape.outer_radius = 1.
+    loop_shape.inner_radius = .848
+    loop_shape.rings = 16
+    loop_shape.ring_segments = 6
+    # The tube deformation shader assumes a straight chord, not a closed
+    # torus. Keep robands/mast hoops on the static rope surface instead.
+    lacing_finish = finishes[3].duplicate()
+    lacing_finish.set_shader_parameter("rigging_kind",5)
+    loop_shape.material = lacing_finish
+    furled_shape = _pole(12)
+    furled_shape.top_radius = .51
+    var wrapped := StandardMaterial3D.new()
+    wrapped.albedo_color = Color("#bca888")
+    wrapped.normal_enabled = true
+    wrapped.normal_texture = LINEN_NORMAL
+    wrapped.uv1_scale = Vector3(1.,19.,1.)
+    wrapped.roughness = .831
+    furled_shape.material = wrapped
     # Two shared tube templates: taut lines need few axial sections; sheets
     # get extra loops to preserve the eased curve in deck-camera close-ups.
     halyard_shape = _pole(10)
@@ -228,6 +260,45 @@ func _span(rod:MeshInstance3D,start:Vector3,end:Vector3,radius:float) -> void:
     tangent = tangent.normalized()
     rod.transform=Transform3D(Basis(tangent*radius,axis,tangent.cross(n)*radius),(start+end)*.5)
 
+func _prepare_lacing(rig:Mast) -> void:
+    # One instanced draw per mast for both spar lashings and sliding hoops.
+    var loops:=MultiMeshInstance3D.new()
+    loops.name="Mast hoops and robands"
+    loops.layers=1
+    rig.lacing=MultiMesh.new()
+    rig.lacing.transform_format=MultiMesh.TRANSFORM_3D
+    rig.lacing.mesh=loop_shape
+    rig.lacing.instance_count=rig.bays*2+12
+    loops.multimesh=rig.lacing
+    rig.mount.add_child(loops)
+
+func _lace(rig:Mast,lower:Vector3,a:Vector3,b:Vector3,lift:float) -> void:
+    # All coordinates below are mast-local. A change of tack rotates the
+    # parent as a unit, so only a change of set needs new instance data.
+    if absf(rig.last_height-a.y)<.0005 and absf(rig.last_lift-lift)<.0002:
+        return
+    rig.last_height=a.y
+    rig.last_lift=lift
+    var foot_axis:=(lower-rig.foot).normalized()
+    var upper_axis:=(b-a).normalized()
+    var above:=foot_axis.cross(Vector3.RIGHT)
+    var index:=0
+    for j in range(1,rig.bays+1):
+        var u:=float(j)/rig.bays
+        var base:=rig.foot.lerp(lower,u)-above*.067
+        var radius:=lerpf(.154,.119,u)
+        var frame:=Basis(Vector3.RIGHT*radius,foot_axis*.14,-above*.168)
+        rig.lacing.set_instance_transform(index,Transform3D(frame,base))
+        var ring:=Basis(Vector3.RIGHT,upper_axis,Vector3.RIGHT.cross(upper_axis))
+        var turn:=ring.scaled(Vector3.ONE*lerpf(.148,.115,u))
+        rig.lacing.set_instance_transform(index+1,Transform3D(turn,a.lerp(b,u)))
+        index+=2
+    for j in 12:
+        var hoop:=rig.foot.lerp(a,(j+.5)/12.)
+        var radius:=hoop.z+.028
+        var frame:=Basis.from_scale(Vector3(radius,.182,radius))
+        rig.lacing.set_instance_transform(index+j,Transform3D(frame,Vector3(0,hoop.y,0)))
+
 func _mast(idx:int) -> void:
     var rig:=Mast.new()
     var v:Array=RIG[idx]
@@ -239,18 +310,24 @@ func _mast(idx:int) -> void:
     rig.mount.position.z=v[0]
     add_child(rig.mount)
     rig.boom_mesh=_baked(rig.mount,SPARS[idx],"Boom")
-    rig.foot=Vector3(0,y+.023,.173)
+    rig.foot=Vector3(0,y+.023,.231)
     rig.clew=Vector3(0,y+v[4],w)
-    rig.throat=Vector3(0,v[2],.145)
+    rig.throat=Vector3(0,v[2],.179)
     rig.peak=Vector3(0,v[3],w*.729)
     rig.head=Vector3(0,v[6],.049)
     rig.pad=Vector3(0,2.653,9.37) if main else Vector3(0,2.36,-.728)
-    rig.main=_sail(rig.mount,"Gaff sail",0,w*.131,12. if main else 9.,.856+idx*1.977)
+    rig.bays=12 if main else 9
+    _prepare_lacing(rig)
+    rig.main=_sail(rig.mount,"Gaff sail",0,w*.131,float(rig.bays),.856+idx*1.977)
     rig.top=_sail(rig.mount,"Topsail",1,w*.104,8. if main else 6.,1.47+idx*.791)
     rig.gaff=_line(rig.mount,2)
     rig.peak_lift=_line(rig.mount)
     rig.throat_lift=_line(rig.mount)
     rig.throat_rope=_line(rig.mount)
+    rig.peak_block=_sheave(rig.mount)
+    rig.peak_block.scale=Vector3(.182,.31,.151)
+    for j in 2:
+        rig.bridle.append(_line(rig.mount))
     for j in 4:
         rig.stays.append(_line(self,1))
         rig.lanyards.append(_line(self,4))
@@ -262,7 +339,8 @@ func _mast(idx:int) -> void:
 func _jib(idx:int) -> void:
     var jib:=Jib.new()
     var delta:float=[0.,.51,1.][idx]
-    # The remodel raises the inner staysail over the bow caprail.
+    # Set the inner staysail high on its stay. Its tack must clear the
+    # bow rail and its foot must leave a sightline from the foredeck.
     var anchor:=Vector3(0,4.18-1.39*delta,-16.61+5.024*delta)
     jib.head=Vector3(0,18.72-5.95*delta,-5.35)
     var offset:float=[0.,.057,.184][idx]
@@ -270,6 +348,7 @@ func _jib(idx:int) -> void:
     var height:float=[5.19,4.784,4.88][idx]
     jib.clew=Vector3(0,height,-9.54+3.262*delta)
     jib.sail=_sail(self,"Headsail "+str(idx+1),2,1.324-.398*delta,9.-idx,idx*1.223)
+    jib.rolled=_add_mesh(self,furled_shape,"Wrapped staysail")
     jib.thimble=_sheave(self)
     jib.thimble.scale=Vector3(.133,.181,.137)
     for side in 2:
@@ -281,6 +360,7 @@ func _flag() -> void:
     flag.custom_aabb=AABB(Vector3(-2.1,3.36,8.1),Vector3(4.2,2.4,4.9))
     flag_material=ShaderMaterial.new()
     flag_material.shader=ENSIGN
+    flag_material.set_shader_parameter("fabric_texture",LINEN_NORMAL)
     flag.material_override=flag_material
 
 func _stern() -> void:
@@ -347,8 +427,8 @@ func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:f
         var angle:=eased*(1. if i==0 else .773)
         mast.mount.rotation.y=angle
         _runners(mast,i,angle,wind*full)
-        # Lift the main boom above the ensign during a tack; carry the
-        # lower sail corner and block anchor along with that exact spar.
+        # The topping lift holds the main boom clear of the ensign and
+        # flagstaff during a tack and while the sails are struck.
         var lift:float=0. if i==1 else -.086*(1.-smoothstep(.04,.207,absf(angle)))
         var rotation:=Basis(Vector3.RIGHT,lift)
         mast.boom_mesh.transform=Transform3D(rotation,mast.foot-rotation*mast.foot)
@@ -365,7 +445,17 @@ func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:f
         var tip:=gaff_b+(gaff_b-gaff_a).normalized()*.188
         _span(mast.gaff,gaff_a,tip,.122)
         _span(mast.peak_lift,mast.head,tip,.019)
-        _span(mast.throat_lift,mast.head,gaff_a.lerp(gaff_b,.57),.017)
+        _lace(mast,lower_corner,gaff_a,gaff_b,lift)
+        # The peak halyard pulls on two straps around the gaff. Its block
+        # stays on the windward face as the topsail fills to leeward.
+        var block:=gaff_a.lerp(gaff_b,.627).lerp(mast.head,.106)
+        block.x=-wind*.177
+        mast.peak_block.position=block
+        mast.peak_block.quaternion=Quaternion(Vector3.UP,(mast.head-block).normalized())
+        _span(mast.throat_lift,mast.head,block,.019)
+        for j in 2:
+            var connection:=gaff_a.lerp(gaff_b,.443+.357*j)
+            _span(mast.bridle[j],block,connection,.017)
         _span(mast.throat_rope,mast.head+Vector3(0,0,.091),gaff_a,.021)
         var anchor_h:=mast.mount.transform*mast.foot.lerp(lower_corner,.805)
         var pad:=mast.pad
@@ -382,28 +472,28 @@ func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:f
             _span(mast.tackles[j],anchor_h+offset,pad+offset,.015)
     for i in jibs.size():
         var jib:=jibs[i]
-        var unfurl:=smoothstep(.255-.115*i,.918-.146*i,trim)
+        var span:Vector2=HEADSAIL_SET[i]
+        var unfurl:=smoothstep(span.x,span.y,trim)
         var swing:=eased*(.405-.041*i)+wind*(.126-.021*i)
         var clew:=jib.foot+(jib.clew-jib.foot).rotated(Vector3.UP,swing)*unfurl
         clew.y+=unfurl*(.039+.061*storm)*sin(2.06*t+i*.754)
         jib.sail.shape(jib.foot,clew,jib.head,jib.head,unfurl,wind,t,storm)
+        # The remaining canvas winds onto the stay. Its rolled radius
+        # follows the square root of the area still gathered there.
+        _span(jib.rolled,jib.foot,jib.head,.021+.084*sqrt(1.-unfurl))
         jib.thimble.position=clew
         for j in 2:
             var sign_x:float=1. if j==0 else -1.
             var line:=jib.sheets[j]
-            # New fairleads are at bow caprail stanchions, not the deck.
+            # Lead to the cap rail at a stanchion ahead of the foremast.
             var station:float=-10.77+20.95*float(3+i)/24.
             var lead:=_rail(station,sign_x)+Vector3.UP*.633
             _span(line,clew,lead,.016)
-            # The loaded sheet leads to the clew side; the opposite sheet
-            # eases smoothly through the tack. Bound sag against deck height
-            # at the fairlead so a mostly furled flying jib cannot hang below it.
+            # Preserve bounded, load-dependent curvature with exact eyes.
             var eased_sheet := smoothstep(-.65, .74, -sign_x * wind)
             var ratio := lerpf(.010, .064, eased_sheet)
             var chord := maxf(.01, lead.distance_to(clew))
             var clearance := .23 * (absf(clew.y - lead.y) + .08)
-            # Preserve the tightened sheet limits of the remodel even
-            # before gravity is projected perpendicular to the chord.
             var dip_limit := lerpf(.028, .186, eased_sheet)
             line.set_instance_shader_parameter("sag_ratio", minf(ratio, minf(clearance, dip_limit) / chord))
     flag_material.set_shader_parameter("sim_time",t)
@@ -411,6 +501,7 @@ func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:f
     flag_material.set_shader_parameter("strength",.547+storm*.41)
     if absf(_last_storm-storm)>.001:
         _last_storm=storm
+        lacing_finish.set_shader_parameter("wet_weather",storm)
         for material in finishes+running:
             material.set_shader_parameter("wet_weather",storm)
     for i in lanterns.size():

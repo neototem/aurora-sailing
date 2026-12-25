@@ -38,8 +38,24 @@ func run() -> void:
                     check(mast.main.material.get_shader_parameter("clew").distance_to(lower)<.0001,"Lift detached sail from boom")
                     var anchor:Vector3 = mast.mount.transform*mast.foot.lerp(lower,.805)
                     check(mast.blocks[0].position.distance_to(anchor.lerp(mast.pad,.19))<.0001,"Sheet tackle detached")
+                    var upper:Vector3=mast.gaff.transform.origin+mast.gaff.transform.basis.y*.5
+                    check(upper.is_finite(), "Peak gaff endpoint invalid")
+                    check(mast.lacing.instance_count==mast.bays*2+12,"Missing lacing instances")
+                    check(mast.lacing.mesh==boat.loop_shape, "Lacing mesh was rebuilt")
+                    check(mast.lacing.mesh.material==boat.lacing_finish,"Closed loops use straight-rope deformation shader")
+                    for bridle in mast.bridle:
+                        var end:Vector3=bridle.transform.origin-bridle.transform.basis.y*.5
+                        check(end.distance_to(mast.peak_block.position)<.0001,"Peak bridle detached")
+                var previous_unfurl:float=0.
                 for i in boat.jibs.size():
                     var jib = boat.jibs[i]
+                    var schedule:Vector2=boat.HEADSAIL_SET[i]
+                    var unfurl:=smoothstep(schedule.x,schedule.y,trim)
+                    check(unfurl>=previous_unfurl-.0001,"Outer sail sets before inner sail")
+                    previous_unfurl=unfurl
+                    var radius:=.021+.084*sqrt(1.-unfurl)
+                    check(absf(jib.rolled.transform.basis.x.length()-radius)<.0001,"Rolled sail radius incorrect")
+                    check((jib.rolled.position-jib.rolled.transform.basis.y*.5).distance_to(jib.foot)<.0001,"Rolled sail detached from tack")
                     for j in 2:
                         var line:MeshInstance3D = jib.sheets[j]
                         var ratio = line.get_instance_shader_parameter("sag_ratio")
@@ -56,6 +72,29 @@ func run() -> void:
                             check(p.is_finite() and p.y>=minf(start.y,finish.y)-.081,"Slack below lower eye")
                         cases+=1
     check(boat.get_child_count()==count,"Rig nodes accumulated")
+    var fittings=preload("res://code/fittings.gd").new()
+    boat.add_child(fittings)
+    var lamps=preload("res://code/lamps.gd").new()
+    boat.add_child(lamps)
+    var gear:=fittings.find_child("BinnacleWeatherGear",true,false) as Node3D
+    var glass:=gear.find_child("LampGlass",true,false) as MeshInstance3D if gear else null
+    check(fittings.find_child("ForedeckMetalwork",true,false)!=null,"Foredeck geometry absent")
+    check(glass!=null and lamps.compass_luminous.size()==2,"Detailed side lamp not bound to night lighting")
+    var suppressed:=0
+    for fixture in lamps.find_children("*","MeshInstance3D",true,false):
+        for k in fixture.mesh.get_surface_count():
+            var material:=fixture.mesh.surface_get_material(k) as StandardMaterial3D
+            if material and material.resource_name=="LensCompass" and not fixture.visible: suppressed+=1
+    check(suppressed==1,"Original duplicate compass hood not hidden exactly once")
+    check(lamps.lights.size()==5,"Navigation light count incorrect")
+    if glass and lamps.lights.size()==5:
+        check(lamps.lights[4].global_position.distance_to(glass.to_global(Vector3(.379,.034,-.064)))<.0001,"Compass light not located inside modeled lamp")
+        lamps.update_lamps(2.,1.,.55)
+        for light in lamps.lights: check(light.visible and light.light_energy>0.,"Night light unlit")
+        for mat in lamps.compass_luminous: check(mat.emission_energy_multiplier>0.,"Night lamp has no radiance")
+        lamps.update_lamps(3.,0.,.55)
+        for light in lamps.lights: check(not light.visible and light.light_energy==0.,"Day lamp not turned off")
+        for mat in lamps.compass_luminous: check(mat.emission_energy_multiplier==0.,"Day lamp continues glowing")
     print("Aurora rigging: ",cases," sheet states, ",failures," failure(s)")
     boat.queue_free()
     await process_frame

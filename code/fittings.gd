@@ -1,5 +1,6 @@
 extends Node3D
 const SCENE=preload("res://art/fittings.glb")
+const FOREDECK=preload("res://art/foredeck.glb")
 const BINNACLE=preload("res://art/ultimate_binnacle.glb")
 const DETAIL=preload("res://shaders/fittings.gdshader")
 const GRAIN=preload("res://art/teak_veneer_Diffuse.jpg")
@@ -19,7 +20,9 @@ func _ready() -> void:
 	helm=assembly.get_node("TurnedHelm")
 	dial=assembly.get_node("CompassRose")
 	inclination=dial.basis
-	for item in assembly.get_children():
+	var foredeck:=FOREDECK.instantiate()
+	add_child(foredeck)
+	for item in assembly.get_children()+foredeck.get_children():
 		if not item is MeshInstance3D:continue
 		for i in item.mesh.get_surface_count():
 			var source:StandardMaterial3D=item.get_active_material(i)
