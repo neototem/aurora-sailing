@@ -180,3 +180,15 @@ func update_spray(dt: float, t: float, ship: Node3D, speed: float, storm: float,
 		_rain.set_shader_parameter("clock", t)
 		_rain.set_shader_parameter("wind", wind)
 		_rain.set_shader_parameter("storm", storm)
+
+func translate_domain(shift:Vector2) -> void:
+	var base:=Vector3(shift.x,0.,shift.y)
+	_last_pivot-=base
+	_wind_integral-=base
+	for i in COUNT:
+		_previous[i*4]-=shift.x
+		_previous[i*4+2]-=shift.y
+		for j in ROWS:
+			var k:=j*ROW_FLOATS+i*4
+			_history[k]-=shift.x
+			_history[k+2]-=shift.y

@@ -8,11 +8,22 @@ const CAP=[3.24,.868,.159]
 const WATER=preload("res://shaders/water.gdshader")
 const DISP=["swells","chop","ripples"]
 const GRAD=["normals_a","normals_b","normals_c"]
+# Unlooped deep-water waves beyond the useful low-frequency range of
+# the tiled FFT. Each train is wavelength (m), direction, amplitude, phase.
+const TRAINS := [
+ Vector4(175.4,-.940,.186,1.200), Vector4(136.3,-.535,.157,3.424),
+ Vector4(124.4,-.232,.134,5.380), Vector4(238.1, .052,.079,2.724),
+ Vector4( 89.3, .795,.096,1.796), Vector4(109.3,1.192,.068,4.957)
+]
+var phase_shift:=PackedFloat64Array([0.,0.,0.,0.,0.,0.])
+var long_waves:=PackedVector4Array()
 var mat=ShaderMaterial.new()
 var displacement:Array[PackedByteArray]=[]
 var plane=MeshInstance3D.new()
 var grids={}
 var sea_clock=0.
+var offsets:Array[Vector2]=[Vector2.ZERO,Vector2.ZERO,Vector2.ZERO]
+const SHIFT_UNIFORMS=["shift_a","shift_b","shift_c"]
 var amp=Vector3.ONE
 var frame_index=Vector3.ZERO
 var mirror=SubViewport.new()
@@ -30,6 +41,9 @@ func volume(bytes:PackedByteArray,n:int,frames:int)->ImageTexture3D:
  var err=tex.create(Image.FORMAT_RGBA8,n,n,frames,false,slices)
  if err!=OK: push_error("Volume upload: "+str(err))
  return tex
+
+func _init():
+ long_waves.resize(TRAINS.size())
 
 func _ready():
  mat.shader=WATER
@@ -104,7 +118,7 @@ func quality(level:int):
 func sample_layer(pos:Vector2,k:int)->Vector3:
  var n:int=N[k]
  var data=displacement[k]
- var p=pos*(float(n)/SIZE[k])-Vector2(.5,.5)
+ var p=(pos+offsets[k])*(float(n)/SIZE[k])-Vector2(.5,.5)
  var x=posmod(floori(p.x),n)
  var y=posmod(floori(p.y),n)
  var f=frame_index[k]
@@ -124,15 +138,30 @@ func sample_layer(pos:Vector2,k:int)->Vector3:
    val+=d.lerp(e,u.x)*w
  return (val/255.-Vector3(.5,.5,.5))*2.*CAP[k]*amp[k]
 
+func roll_height(p:Vector2)->float:
+ var lift:=0.
+ for shape:Vector4 in long_waves:
+  lift+=shape.w*sin(p.x*shape.x+p.y*shape.y+shape.z)
+ return lift
+
+func swell_state(time:float,sea:float):
+ for i in TRAINS.size():
+  var v:Vector4=TRAINS[i]
+  var k:=TAU/v.x
+  var theta:=v.w+phase_shift[i]-time*sqrt(9.81*k)
+  long_waves[i]=Vector4(k*sin(v.y),-k*cos(v.y),fposmod(theta,TAU),v.z*sea)
+ mat.set_shader_parameter("long_waves",long_waves)
+
 func surface(x:float,z:float)->float:
  var p=Vector2(x,z)
  var first=sample_layer(p,0)
  var origin=p-Vector2(.828*first.x,.754*first.z)/maxf(1.,amp.x*.694)
  var v=sample_layer(origin,0)
- return v.y+.71*sample_layer(origin,1).y
+ return v.y+.71*sample_layer(origin,1).y+roll_height(p)
 
 func advance(time:float,sea:float):
  sea_clock=time
+ swell_state(time,sea)
  amp=Vector3(sea, .18+.797*pow(sea,.862),.11+.774*sqrt(sea))
  var phase=Vector3.ZERO
  for k in 3:
@@ -182,3 +211,29 @@ func update_view(cam:Camera3D,center:Vector2,forward:Vector2,speed:float):
  flip.look_at(eye+aim,top)
  var projection=flip.get_camera_projection()*Projection(flip.global_transform.affine_inverse())
  mat.set_shader_parameter("reflected_clip",projection)
+
+func translate_domain(shift:Vector2):
+ for i in TRAINS.size():
+  var v:Vector4=TRAINS[i]
+  var advance_phase:float=TAU/v.x*(shift.x*sin(v.y)-shift.y*cos(v.y))
+  phase_shift[i]=fposmod(phase_shift[i]+advance_phase,TAU)
+ swell_state(sea_clock,amp.x)
+ for k in 3:
+  offsets[k]=(offsets[k]+shift).posmod(SIZE[k])
+  mat.set_shader_parameter(SHIFT_UNIFORMS[k],offsets[k])
+ for i in track.size():
+  var stamp=track[i]
+  track[i]=Vector4(stamp.x-shift.x,stamp.y-shift.y,stamp.z,stamp.w)
+
+# Sample closer to the skin than buoyancy does. Invert the same reduced
+# horizontal chop used near the hull, with a pressure rise at the entrance.
+func skin_height(p:Vector2,plank:Vector3,speed:float)->float:
+ var first=sample_layer(p,0)
+ var beam=absf(plank.x)
+ var compress=.47+.53*smoothstep(2.,7.,beam+maxf(0.,absf(plank.z)-9.))
+ var q=p-Vector2(.828*first.x,.754*first.z)*(compress/maxf(1.,amp.x*.694))
+ var aft=10.93+plank.z
+ var edge=beam-clampf(.318*aft+.33,0.,3.61)
+ var vessel=smoothstep(-.21,1.36,aft)*(1.-smoothstep(10.,23.,aft))
+ var rise=.39*exp(-edge*edge*.771)*vessel
+ return sample_layer(q,0).y+sample_layer(q,1).y+rise*speed+roll_height(p)

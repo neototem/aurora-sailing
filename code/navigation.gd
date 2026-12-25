@@ -3,7 +3,29 @@ extends RefCounted
 ## Driving forces use apparent wind, the polar uses true wind angle.
 const WAVE_HEIGHT = [.274, 1.0, 2.34]
 const AIR_SPEED = [3.48, 10.67, 20.6]
-const BASIS_FREQ = Vector3(4.08, 3.27, 2.32)
+# Each strip stores longitudinal arm, half-width of the probes (metres)
+# and area fraction. Area is proportional to beam times strip length.
+# The last, narrow bow strip needs only a centreline sample.
+const STRIPS := [
+	Vector3(-8.250, 1.55, .1792785),
+	Vector3(-4.125, 2.08, .2458474),
+	Vector3( 0.000, 2.10, .2521554),
+	Vector3( 4.200, 1.63, .2084159),
+]
+const BOW_ARM := 8.63
+const BOW_AREA := .1143028
+# First moment of the waterplane (m) and area-normalised second moments
+# (m²) about its centre of flotation. These derive from the strips above.
+const CENTRE_OF_FLOTATION := -.631388
+const PITCH_MOMENT := 28.176113
+const ROLL_MOMENT := 3.160096
+# Response axes are heave, pitch and roll. Natural frequencies in rad/s,
+# damping as twice the damping ratio, entrainment as water velocity share.
+const BASIS_FREQ := Vector3(3.12, 2.67, 2.12)
+const DAMPING := Vector3(2.39, 2.02, 2.32)
+const ENTRAINMENT := Vector3(.813, .591, .674)
+var previous_plane := Vector3.ZERO
+var water_velocity := Vector3.ZERO
 var pos := Vector2.ZERO
 var heading := .913
 var yaw_rate := .0
@@ -80,34 +102,56 @@ func advance(dt:float, turn:float, sheet:float) -> void:
 	boom = lerpf(boom,(.118+.734*smoothstep(-.921,1.12,along))*lateral,1.-exp(-dt*1.97))
 
 func buoyancy(dt:float, water:Callable) -> void:
-	var v := pos+fwd*8.63
-	var bow:float = water.call(v.x,v.y)
-	v = pos-fwd*7.97
-	var aft:float = water.call(v.x,v.y)
-	var mid:float = water.call(pos.x,pos.y)
-	var port := .0
-	var starboard := .0
-	for k in range(-1,2):
-		var beam := 2.35 if k==0 else 2.05
-		var weight := .47 if k==0 else .265
-		v = pos+fwd*(k*5.31)-side*beam
-		port += water.call(v.x,v.y)*weight
-		v += side*2.*beam
-		starboard += water.call(v.x,v.y)*weight
+	if dt<=.0 and not first: return
+	# Fit one hydrostatic plane to nine samples. Integrating first moments
+	# across the hull keeps a single steep crest from dictating its pitch.
+	var stem := pos+fwd*BOW_ARM
+	var bow:float = water.call(stem.x,stem.y)
+	var surface_height := BOW_AREA*bow
+	var fore_moment := BOW_ARM*surface_height
+	var across_moment := 0.
+	for patch:Vector3 in STRIPS:
+		var centre := pos+fwd*patch.x
+		var beam := side*patch.y
+		var port:float = water.call(centre.x-beam.x,centre.y-beam.y)
+		var starboard:float = water.call(centre.x+beam.x,centre.y+beam.y)
+		var lift := (port+starboard)*.5*patch.z
+		surface_height += lift
+		fore_moment += patch.x*lift
+		across_moment += patch.y*(starboard-port)*.5*patch.z
+	var slope := (fore_moment-CENTRE_OF_FLOTATION*surface_height)/PITCH_MOMENT
+	# At steep gradients the fine ends lose contact. Limit their leverage
+	# smoothly while retaining the fitted slope on ordinary swells.
+	var pitch := atan2(slope,sqrt(1.+1.42*slope*slope))
+	var level := Vector3(surface_height-CENTRE_OF_FLOTATION*slope,
+		pitch,.701*atan(across_moment/ROLL_MOMENT))
 	var heel := -lateral*canvas*minf(.229,wind*.0092)+yaw_rate*.237
-	var level := Vector3(.193*(bow+aft)+.162*mid+.226*(port+starboard),
-		atan((bow-aft)/16.60),.701*atan((starboard-port)/4.382)+heel)
 	if first:
-		attitude=level
-		motion=Vector3.ZERO
-		depth_at_stem=bow-attitude.x-8.63*sin(attitude.y)
-		first=false
-	var now := bow-attitude.x-8.63*sin(attitude.y)
-	var strike := maxf(0.,now-depth_at_stem)/maxf(dt,.0001)
-	depth_at_stem=now
-	impact = maxf(impact*exp(-dt*5.21),smoothstep(.57,4.36,strike)*smoothstep(-.4,.7,now))
-	motion += dt*BASIS_FREQ*(BASIS_FREQ*(level-attitude)-Vector3(1.47,1.39,1.17)*motion)
+		previous_plane = level
+		water_velocity = Vector3.ZERO
+		attitude = level+Vector3(0.,0.,heel)
+		motion = Vector3.ZERO
+		depth_at_stem = bow-attitude.x-BOW_ARM*sin(attitude.y)
+		impact = 0.
+		first = false
+		return
+	# Resist motion relative to the moving water, filtering out the short
+	# chop. Sail heel belongs to the equilibrium, not to water velocity.
+	var rate := (level-previous_plane)/dt
+	previous_plane = level
+	var filter := Vector3(1.-exp(-15.8*dt),1.-exp(-8.19*dt),1.-exp(-6.83*dt))
+	water_velocity += (rate-water_velocity)*filter
+	level.z += heel
+	var relative := ENTRAINMENT*water_velocity-motion
+	var acceleration := BASIS_FREQ*(BASIS_FREQ*(level-attitude)+DAMPING*relative)
+	# The falling sea cannot pull the hull downward faster than free fall.
+	acceleration.x = maxf(acceleration.x,-9.81)
+	motion += dt*acceleration
 	attitude += dt*motion
+	var now := bow-attitude.x-BOW_ARM*sin(attitude.y)
+	var strike := maxf(0.,now-depth_at_stem)/dt
+	depth_at_stem = now
+	impact = maxf(impact*exp(-dt*5.21),smoothstep(.57,4.36,strike)*smoothstep(-.4,.7,now))
 
 func pose() -> Transform3D:
 	var axes := Basis(Vector3.UP,-heading)*Basis(Vector3.RIGHT,attitude.y)*Basis(Vector3.BACK,attitude.z)

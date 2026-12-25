@@ -75,6 +75,7 @@ func _ready():
  add_child(sun)
  fill.light_cull_mask=1
  fill.shadow_enabled=false
+ fill.light_specular=0.
  fill.light_color=Color("a8d8f8")
  fill.light_energy=.267
  fill.name="Sea bounce"

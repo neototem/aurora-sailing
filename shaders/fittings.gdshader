@@ -25,22 +25,34 @@ void fragment() {
  if(kind==1) {
   vec3 detail=texture(veneer,st).rgb;
   vec2 normal=texture(pores,st).xy-.5;
+  // Coordinates on the turned wheel are relative to the hub. Hands and
+  // cuffs abrade the varnish on the rim and the tips of the spokes first.
+  float radius=length(wood_pos.xy);
+  float handling=smoothstep(.491,.592,radius)*(1.-smoothstep(.797,.82,radius))
+                *(1.-smoothstep(.073,.118,abs(wood_pos.z)));
+  float fibres=texture(wear,st*vec2(.67,3.36)).r-.651;
+  float scuff=handling*clamp(.68+3.2*fibres+1.6*(rough-.65),.075,1.);
   vec3 a=dFdx(VERTEX);
   vec3 b=dFdy(VERTEX);
   vec2 u=dFdx(st);
   vec2 v=dFdy(st);
   vec3 t=cross(b,n)*u.x+cross(n,a)*v.x;
   vec3 r=cross(b,n)*u.y+cross(n,a)*v.y;
-  n=normalize(n+(t*normal.x+r*normal.y)*3.12*inversesqrt(max(.00000000000001,max(dot(t,t),dot(r,r)))));
-  color*=clamp(.309+detail*vec3(2.817,4.081,6.94),vec3(.53),vec3(1.716));
-  polish=.42;
-  gloss+=patina*.25;
+  n=normalize(n+(t*normal.x+r*normal.y)*(3.41-.94*scuff)*inversesqrt(max(.00000000000001,max(dot(t,t),dot(r,r)))));
+  color*=clamp(.243+detail*vec3(3.107,4.479,7.436),vec3(.54),vec3(1.62));
+  color*=1.+.78*fibres+scuff*vec3(.109,.198,.182);
+  polish=.394+.131*scuff;
+  gloss+=patina*.228-.044*scuff+.223*fibres;
  } else if(kind==2) {
-  float scrape=texture(wear,st*vec2(5.15,1.3)).r;
-  float stain=smoothstep(.144,.369,patina+(scrape-.51)*.34);
-  color=mix(color,vec3(.109,.091,.043),stain*.412);
-  gloss+=(patina+.39*(scrape-.5))*.316;
-  reflected-=stain*.23;
+  // Fine brushed bands and tarnished recesses, keeping the blackened
+  // steel distinct from brass and patinated bronze.
+  float scrape=texture(wear,st*vec2(7.15,1.37)).r-.65;
+  float stain=smoothstep(.291,.409,patina+scrape*.71);
+  float copper=smoothstep(.036,.118,paint.r);
+  color=mix(color,vec3(.080,.092,.054),copper*(.12+.313*stain));
+  color*=.987+scrape*.47;
+  gloss+=.050+.094*stain+scrape*.337;
+  reflected-=stain*.152;
  } else if(kind==3) {
   float phase=(UV.x-UV.y*.32)*185.;
   float fibres=sin(phase)*.185*(1.-smoothstep(.43,3.,fwidth(phase)));

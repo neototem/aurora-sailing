@@ -20,11 +20,16 @@ uniform sampler2D weave : hint_normal, filter_linear_mipmap_anisotropic, repeat_
 uniform sampler2D fuzz : filter_linear_mipmap_anisotropic, repeat_enable;
 varying vec2 fabric_m;
 varying float reef_bundle;
+varying float fold_valley;
+varying float sail_height;
+varying float chord;
+varying float sleeve;
 varying vec3 transmission;
 
-// The travelling pressure wave falls to zero on spars and stays. The
-// maximum draft is forward of mid-chord, with a small twist at the leech.
-vec3 sail_point(vec2 uv) {
+// Three displacements share the same constraints at the four corners:
+// aerodynamic camber, travelling slack and fan folds at the load points.
+// The fourth component stores cavity shading on the inside of a fold.
+vec4 sail_point(vec2 uv) {
     float u = uv.x;
     float v = uv.y;
     float t = sim_time+seed;
@@ -36,59 +41,81 @@ vec3 sail_point(vec2 uv) {
     float reach = sail_type == 0 ? 1. : 1.-v;
     vec3 p = mix(mix(tack,clew,u),mix(throat,peak,u),v);
 
-    float airfoil = su*(1.+.218*cos(PI*u));
-    float pressure = (.942+.048*gust)*airfoil*sv;
+    // The draft peaks just forward of mid-chord. Its centre shifts aft
+    // towards the head, where the leech twists away from the boom.
+    float draft = su*(1.+(.39-.28*v)*cos(PI*u));
+    float pressure = (1.051+.068*gust)*draft*sv;
     float edge = sv*u*u;
     float leech = sin(12.7*v-4.72*t+1.39*u)+.41*sin(25.*v-7.86*t);
     float ripple = sin(19.9*u-6.5*t+v*4.73)+.32*sin(31.3*u+2.37*v-9.4*t);
     float mid = sin(9.6*v-3.1*t-5.6*u)+.46*sin(16.*v-2.78*t-7.3*u);
-    float wrinkle = (1.-su)*sin(32.2*v-4.1*t+7.33*u)+.39*sin(54.*v-16.*u+3.4*t);
-    float scallop = .0073*cos(TAU*u*panels);
-    float twist = .233*edge*(.37+.63*v);
-    float flying = (.042+.045*storm+.112*loose)*edge*leech;
-    float flap = sv*su*(ripple*(.009+.077*loose+.014*storm)+.037*mid);
-    float rumple = .021*sv*wrinkle*u+.022*su*(1.-sv)*sin(PI*3.*v)*ripple;
+    float twist = .336*edge*(.34+.66*v);
+    float flying = (.046+.072*storm+.159*loose)*edge*leech;
+    float flap = sv*su*(ripple*(.012+.102*loose+.027*storm)+.058*mid);
 
-    p.x += reach*cloth*(belly*side*(pressure+twist-scallop*sv) + flying+flap+rumple);
-    p.z -= cloth*reach*(.177*edge+(.098+.145*tension)*su*sv);
+    // Tension radiates from the tack, clew and peak. These folds are
+    // attached to the cloth, so a passing gust only flexes their depth.
+    float tight = smoothstep(.0,.054,u)*smoothstep(.0,.061,v)*smoothstep(.0,.046,1.-v);
+    float tack_ray = 26.*v/(.207+u+.67*v)+.41*mid;
+    float clew_ray = 24.*v/(1.178-u+.61*v)+.28*gust;
+    float peak_ray = 21.*(1.-v)/(1.234-u+.58*(1.-v));
+    float low = 1.-smoothstep(.0,.51,v);
+    float upper = smoothstep(.46,1.,v);
+    float tack_fold = (sin(tack_ray)+.26*cos(1.71*tack_ray))*low*(1.-u);
+    float clew_fold = sin(clew_ray+.86)*low*u;
+    float peak_fold = sin(peak_ray+.36*gust)*upper*u;
+    float broad = sin(17.*v+4.*u+2.7*su+.32*mid+seed);
+    float folds = tight*(tack_fold+clew_fold+peak_fold+.33*su*broad);
+    float scallop = cos(TAU*u*panels);
+    float crease = (.079-.021*tension+.024*storm)*folds;
+    p.x += reach*cloth*(belly*side*(pressure+twist-.011*scallop*sv)+flying+flap+crease);
+    p.z -= cloth*reach*(.185*edge+(.098+.164*tension)*su*sv);
+    p.y -= .102*cloth*su*sv*reach*(1.39-tension);
+    float valley = .48*folds+.08*scallop*sv+.052*broad;
+
     if(sail_type == 0) {
-        // Folded canvas accumulates between the boom and the working sail.
-        float stack = (1.-smoothstep(.04,.96,cloth));
+        // Concentrate loose cloth on the boom. Each tied bay between
+        // gaskets sags at the middle, overhanging the sides of the spar.
+        float stack = 1.-smoothstep(.04,.96,cloth);
         float fold = min(1.,v*max(1.,cloth*13.));
-        float band = sin(PI*fold)*su;
-        p.x += stack*band*(.193*sin(5.*PI*fold+1.34*su)+.051*cos(19.*u));
-        p.y += stack*band*.044*sin(5.*PI*fold+7.6*u);
+        float bay = sin(PI*(p.z-tack.z)*.739);
+        float weight = bay*bay;
+        float band = sin(PI*fold)*smoothstep(.0,.12,su);
+        float wave = sin(5.*PI*fold+1.14*su+.75*weight);
+        p.x += stack*band*((.112+.109*weight)*wave+.032*cos(19.*u));
+        p.y -= stack*band*(.084*weight+.036*sin(4.*PI*fold+7.6*u));
+        valley += stack*band*(.42*wave-.18);
     } else if (sail_type == 2) {
-        // The free lower edge of a staysail can bow under pressure.
-        p.x += .156*su*reach*cloth*side;
-        p.y += .113*su*reach*cloth;
+        p.x += .187*su*reach*cloth*side;
+        p.y += (.149-.069*loose)*su*reach*cloth;
     }
-    return p;
+    return vec4(p,valley);
 }
 
 void vertex(){
-    // Extra samples close to the boom resolve the gathered reef folds.
     vec2 uv = UV;
     if (sail_type == 0) uv.y *= mix(.37+.63*uv.y,1.,smoothstep(.48,.96,cloth));
-    VERTEX = sail_point(uv);
-    // Skip cloth tangent reconstruction for all shadow cascades.
+    vec4 sample_p = sail_point(uv);
+    VERTEX = sample_p.xyz;
     if (IN_SHADOW_PASS) {
         vec3 light_axis = vec3(MODELVIEW_MATRIX[0].z,MODELVIEW_MATRIX[1].z,MODELVIEW_MATRIX[2].z);
-        // A two-sided sheet must cast onto the deck without occluding its
-        // transmitted light. Bias the shadow sample away from the sun.
         VERTEX -= light_axis*.093;
     } else {
-        vec2 q = vec2(uv.x,min(.977,uv.y));
-        vec3 du = sail_point(q+vec2(.002,0.))-sail_point(q-vec2(.002,0.));
-        vec3 dv = sail_point(q+vec2(0.,.002))-sail_point(q-vec2(0.,.002));
-        if (length(du)<.000004) du = clew-tack;
+        // Two forward samples resolve the tangent frame. At a triangular
+        // head the chord vanishes, so fall back to the foot direction.
+        vec3 du = sail_point(uv+vec2(.002,0.)).xyz-VERTEX;
+        vec3 dv = sail_point(uv+vec2(0.,.002)).xyz-VERTEX;
+        if (dot(du,du)<.000000000016) du = clew-tack;
         NORMAL = normalize(cross(du,dv));
         TANGENT = normalize(du);
         BINORMAL = normalize(cross(NORMAL,TANGENT));
     }
-    float chord = mix(distance(tack,clew),distance(throat,peak),uv.y);
-    fabric_m = vec2(chord*uv.x,distance(tack,throat)*uv.y);
+    chord = mix(distance(tack,clew),distance(throat,peak),uv.y);
+    sail_height = distance(tack,throat);
+    fabric_m = vec2(chord*uv.x,sail_height*uv.y);
     reef_bundle = sail_type == 0 ? (1.-smoothstep(.04,.96,cloth))*(1.-smoothstep(.12,.59,fabric_m.y)) : 0.;
+    fold_valley = sample_p.w;
+    sleeve = (VERTEX.z-tack.z)*.739;
     UV = uv;
 }
 
@@ -104,8 +131,8 @@ float patch(float r,float radius,float pixel) {
 
 void fragment(){
     vec2 uv = UV;
-    float width = mix(distance(tack,clew),distance(throat,peak),uv.y);
-    float height = distance(tack,throat);
+    float width = chord;
+    float height = sail_height;
     float panel = uv.x * panels;
     float seam_x = (fract(panel+.5)-.5)*width/panels;
     vec2 edge = min(uv,1.-uv)*vec2(width,height);
@@ -126,6 +153,7 @@ void fragment(){
     float eye = 0.;
     float tail = 0.;
     float salt_line = 0.;
+    float gasket = 0.;
     if (sail_type == 0){
         // Reef cringles and nettles, measured from the head to keep their
         // spacing and size as rows disappear into the folded lower canvas.
@@ -142,14 +170,30 @@ void fragment(){
         tail = stripe(abs(rx+ry*(.17+sway))+.068*ry,.0061,aa.x)*active_row;
         tail *= patch(abs(ry+.5*hang),.5*hang,aa.y);
         salt_line = 1.-smoothstep(.0,.96,fabric_m.y);
+        float wrap = abs(fract(sleeve+.5)-.5);
+        gasket = stripe(wrap-.012,.006,fwidth(sleeve))*reef_bundle;
+        // Bronze lacing eyes along both spars align with the rope turns.
+        float tie = length(vec2(seam_x,edge.y-.089));
+        eye = max(eye,(.72*patch(tie,.019,px)+.55*stripe(tie-.026,.005,px)));
+
     }
-    vec2 fiber = fabric_m*1.61;
+    // Small puckers along doubled seams and under the clew reinforcement.
+    float y = fabric_m.y;
+    float pull = sin(16.*y+5.*uv.x+seed)+.38*sin(29.*y+12.*uv.x);
+    float pucker = pull*(1.-smoothstep(.02,.184,abs(seam_x)))*visible_seam;
+    float fine = sin(31.*edge.y/(.85+edge.x)+.4*pull);
+    fine *= (1.-smoothstep(.1,1.9,radius))*(1.-smoothstep(.039,.11,px));
+    vec2 fiber = fabric_m*1.61+vec2(pucker*.007,fine*.005);
+
     float yarn = texture(flax,fiber).g;
     float tooth = texture(fuzz,fiber).r;
     float fleck = texture(fuzz,fabric_m*.152+seed).r;
     float canvas = texture(flax,uv*vec2(1.29,1.97)+seed).g;
     float tone = 1.+.554*(yarn-.404)+.576*(canvas-.404)+.166*(tooth-.716);
-    tone *= .984+.034*sin(floor(panel)*37.12+seed);
+    float bolt = sin(floor(panel)*37.12+seed);
+    float wash = sin(5.26*uv.x-3.33*uv.y+seed+.38*fold_valley);
+    tone *= .986+.044*bolt+.036*wash;
+    tone *= 1.+.149*fold_valley+.024*pucker+.034*fine;
     float chafe = (1.-smoothstep(.0,.34,hem))+.49*salt_line+.91*reef_bundle;
     float stain = clamp(chafe*(.14+.76*abs(fleck-.71)),0.,.51);
     float thick = clamp(.46*overlap+.34*stitching+.53*tape+.39*piping+.54*corner+.35*fan+.48*reef+.64*reef_bundle,0.,1.);
@@ -157,13 +201,21 @@ void fragment(){
     base *= 1.-vec3(.53,.77,.95)*stain;
     base *= 1.-vec3(.39,.48,.53)*thick;
     base *= 1.-clamp(.81*eye+.69*tail,.0,.92);
-    ALBEDO = base*(1.-.242*storm);
-    NORMAL_MAP = texture(weave,fiber).rgb;
+    base = mix(base,vec3(.134,.076,.032),gasket);
+    ALBEDO = base*(1.-.214*storm);
+    vec3 threads = texture(weave,fiber).rgb;
+    threads.xy += vec2(.017*pucker,.031*fine);
+    NORMAL_MAP = threads;
     NORMAL_MAP_DEPTH = .72;
     ROUGHNESS = .632+.272*tooth;
     SPECULAR = .163;
     // Extra plies at seams and cringles pass less light than plain linen.
-    transmission = vec3(.565,.438,.301)*(1.-.85*thick)*(1.-.42*storm);
+    // A longer path through a grazing sheet filters out the blue light.
+    // Salt, compression and different bolts of canvas vary the density.
+    float glancing = 1.-abs(dot(normalize(NORMAL),VIEW));
+    float optical = 1.031+.12*bolt+.187*fold_valley+.109*wash-.34*stain;
+    optical *= (1.-.85*thick)*(1.-.42*storm)*(1.-.9*gasket);
+    transmission = optical*vec3(.565,.438,.301)*(1.-glancing*vec3(.39,.51,.63));
 }
 
 void light(){
@@ -171,7 +223,7 @@ void light(){
     float front = clamp((incidence+.123)*.891,0.,1.);
     float through = clamp((.126-incidence)*.895,0.,1.);
     float glow = pow(max(.0,dot(-VIEW,LIGHT)),4.);
-    vec3 scatter = transmission*through*(.791+.409*glow);
+    vec3 scatter = transmission*through*(.429+.533*through+.38*glow);
     // Light passing through a rough weave arrives from a cone, softening
     // hard-edged shadows cast on the opposite side by the running rig.
     float diffuse_shadow = LIGHT_IS_DIRECTIONAL ? .734+.266*ATTENUATION : ATTENUATION;

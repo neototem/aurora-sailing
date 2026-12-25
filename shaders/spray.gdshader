@@ -57,14 +57,14 @@ void vertex() {
 	vec3 view_p = (VIEW_MATRIX * vec4(world,1.0)).xyz;
 	vec2 view_vel = (VIEW_MATRIX * vec4(velocity,0.)).xy;
 	vec2 axis = normalize(view_vel+vec2(0.0001));
-	float units = max(0.0001, -view_p.z*2.0/(PROJECTION_MATRIX[1][1]*VIEWPORT_SIZE.y));
+	float units = max(0.0001, -view_p.z*2.0/(abs(PROJECTION_MATRIX[1][1])*VIEWPORT_SIZE.y));
 	float width = (0.006+0.042*rand2*rand2) * (1.0-0.41*age);
 	// Sheets fragment in flight, leaving a finer spray at the top of the arc.
 	width += body*(0.049+0.109*rand3) * (0.81-0.25*min(age,1.0)) * (1.0-0.19*seed.w);
 	width += foggy*(0.127+0.236*rand3+0.44*age);
-	float diameter = max(1.44*units,width);
+	float diameter = max(1.24*units,width);
 	float extent = diameter + (0.009+0.005*rand1)*length(view_vel) + (body*0.056 + foggy*0.09);
-	opacity *= mix(0.86,0.63-0.20*smoothstep(0.12,0.53,age),body) * (1.0-0.903*foggy) * min(1.0,1.67*width/diameter);
+	opacity *= mix(0.86,0.63-0.20*smoothstep(0.12,0.53,age),body) * (1.0-0.903*foggy) * min(1.0,1.13*width/diameter);
 	opacity *= smoothstep(0.50,2.70,-view_p.z);
 	// Keep triangles from covering the screen after spray has fallen.
 	if(opacity<0.001){ diameter=0.; extent=0.; }

@@ -23,6 +23,16 @@ class InstrumentFace extends Control:
 
 	const REGULAR := preload("res://art/NotoSans.ttf")
 	const BOLD := preload("res://art/NotoSansBold.ttf")
+	const PAD := preload("res://code/controls.gd")
+	const MENU_KEYS := {
+		JOY_BUTTON_DPAD_UP: KEY_UP, JOY_BUTTON_DPAD_DOWN: KEY_DOWN,
+		JOY_BUTTON_DPAD_LEFT: KEY_LEFT, JOY_BUTTON_DPAD_RIGHT: KEY_RIGHT,
+		JOY_BUTTON_A: KEY_ENTER, JOY_BUTTON_B: KEY_ESCAPE, JOY_BUTTON_START: KEY_ESCAPE
+	}
+	const KEYS := [["Пауза", "Esc"], ["Камера", "C"], ["Хвилі", "3", "2", "1"],
+		["Вітрила", "S", "W"], ["Кермо", "D", "A"]]
+	const PAD_KEYS := [["Пауза", "Start"], ["Камера", "Y"], ["Огляд", "RS"],
+		["Вітрила", "LT", "RT"], ["Кермо", "LS"]]
 	const BONE := Color("fff9e9")
 	const GOLD := Color("ffd18c")
 	const LIGHT := Color("bcced0")
@@ -40,8 +50,10 @@ class InstrumentFace extends Control:
 
 	var state: Dictionary = {}
 	var menu := false
-	var ready_at := 0.0
-	var hint_until := 0.0
+	var hint_until := INF
+	var gamepad := false
+	var pad_device := -1
+	var stick_latched := false
 	var message := ""
 	var message_at := -30.0
 	var zones := {}
@@ -54,6 +66,30 @@ class InstrumentFace extends Control:
 		mouse_filter = MOUSE_FILTER_IGNORE
 		bottom_gradient = _gradient(Color(0.009, 0.031, 0.052, 0.63))
 		side_gradient = _gradient(Color(0.008, 0.026, 0.051, 0.59))
+		RenderingServer.frame_post_draw.connect(_first_frame, CONNECT_ONE_SHOT)
+		Input.joy_connection_changed.connect(_joy_connection)
+
+	func _first_frame() -> void:
+		# Shader compilation can occupy the whole first draw on a new GPU.
+		hint_until = _seconds() + 11.0
+
+	func _joy_connection(id: int, connected: bool) -> void:
+		if not connected and pad_device == id:
+			pad_device = -1
+			_set_gamepad(false)
+
+	func _left_stick() -> Vector2:
+		if pad_device < 0: return Vector2.ZERO
+		return Vector2(Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_X),
+			Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_Y))
+
+	func _set_gamepad(enabled: bool) -> void:
+		if gamepad == enabled: return
+		gamepad = enabled
+		stick_latched = false
+		held = -1
+		hint_until = maxf(hint_until, _seconds() + 7.)
+		queue_redraw()
 
 	func _gradient(c: Color) -> GradientTexture1D:
 		var g := Gradient.new()
@@ -70,10 +106,7 @@ class InstrumentFace extends Control:
 	func display(next: Dictionary) -> void:
 		var now := _seconds()
 		var show_menu := bool(next.paused)
-		if state.is_empty():
-			ready_at = now
-			hint_until = now + 11.0
-		elif not show_menu and not menu and not next.hidden:
+		if not state.is_empty() and not show_menu and not menu and not next.hidden:
 			var msg := ""
 			if state.weather != next.weather:
 				msg = OCEAN[next.weather]
@@ -93,11 +126,13 @@ class InstrumentFace extends Control:
 			mouse_filter = MOUSE_FILTER_STOP if menu else MOUSE_FILTER_IGNORE
 			mouse_default_cursor_shape = CURSOR_ARROW
 			held = -1
+			# A turn in progress must not select a menu item on entry.
+			stick_latched = menu and _left_stick().length() >= .35
 			choice = 0
 			zones.clear()
 			message_at = -30.0
 			if not menu:
-				hint_until = now + 5.0
+				hint_until = maxf(hint_until, now + 5.0)
 		# Keep a snapshot even if the simulation reuses its dictionary.
 		state = next.duplicate()
 		visible = menu or not state.hidden
@@ -117,6 +152,7 @@ class InstrumentFace extends Control:
 		if not menu:
 			return
 		if e is InputEventMouseMotion:
+			if gamepad: return
 			var i := _item_at(e.position)
 			if i >= 0:
 				choice = i
@@ -137,9 +173,40 @@ class InstrumentFace extends Control:
 			queue_redraw()
 
 	func _input(e: InputEvent) -> void:
-		if not menu or not (e is InputEventKey) or not e.pressed:
+		if PAD.intentional(e):
+			pad_device = e.device
+			_set_gamepad(true)
+		elif (e is InputEventKey or e is InputEventMouseButton) and e.pressed:
+			_set_gamepad(false)
+		elif e is InputEventMouseMotion and e.relative.length_squared() > 9.0:
+			if menu or e.button_mask != 0:
+				_set_gamepad(false)
+		if not menu: return
+		if e is InputEventJoypadButton:
+			get_viewport().set_input_as_handled()
+			if e.pressed:
+				_menu_key(MENU_KEYS.get(e.button_index, KEY_NONE), false, true)
 			return
-		match e.keycode:
+		if e is InputEventJoypadMotion:
+			if e.device != pad_device or e.axis not in [JOY_AXIS_LEFT_X, JOY_AXIS_LEFT_Y]: return
+			var stick := _left_stick()
+			if stick.length() < .35:
+				stick_latched = false
+			elif stick.length() > .73 and not stick_latched:
+				stick_latched = true
+				if absf(stick.x) > absf(stick.y):
+					_menu_key(KEY_RIGHT if stick.x > 0. else KEY_LEFT, false, true)
+				else:
+					_menu_key(KEY_DOWN if stick.y > 0. else KEY_UP, false, true)
+			return
+		if e is InputEventKey and e.pressed:
+			_menu_key(e.keycode, e.echo, false)
+
+	func _menu_key(key: int, echo: bool, from_pad: bool) -> void:
+		match key:
+			KEY_ESCAPE:
+				if not from_pad: return # Handled by the scene.
+				request.emit("resume")
 			KEY_UP:
 				choice = 0 if choice >= 1 and choice <= 3 else posmod(choice - 1, ITEMS.size())
 				if choice == 3:
@@ -153,9 +220,9 @@ class InstrumentFace extends Control:
 					choice = (choice + 1) % ITEMS.size()
 			KEY_RIGHT, KEY_LEFT:
 				if choice >= 1 and choice <= 3:
-					choice = 1 + posmod(choice - 1 + (1 if e.keycode == KEY_RIGHT else -1), 3)
+					choice = 1 + posmod(choice - 1 + (1 if key == KEY_RIGHT else -1), 3)
 			KEY_SPACE, KEY_ENTER, KEY_KP_ENTER:
-				if not e.echo:
+				if not echo:
 					request.emit(ITEMS[choice])
 			_:
 				return
@@ -186,8 +253,14 @@ class InstrumentFace extends Control:
 	func _key(x: float, y: float, s: String, strength := 1.0, key_width := 28.0, bright := false) -> void:
 		var rect := Rect2(x, y, key_width, 26)
 		var key_color := GOLD if bright else BONE
-		draw_rect(rect, Color(0.025, 0.075, 0.104, strength * 0.41))
-		draw_rect(rect, Color(key_color, 0.53 * strength), false, 1.0, true)
+		var fill := Color(0.025, 0.075, 0.104, strength * 0.41)
+		var edge := Color(key_color, 0.53 * strength)
+		if gamepad and s in ["A", "B", "X", "Y", "LS", "RS"]:
+			draw_circle(rect.get_center(), 13, fill, true, -1, true)
+			draw_circle(rect.get_center(), 13, edge, false, 1.2, true)
+		else:
+			draw_rect(rect, fill)
+			draw_rect(rect, edge, false, 1.0, true)
 		_text(x + key_width * 0.5, y + 18, s, 14, Color(key_color, strength), true, 0.5)
 
 	func _compass(center: Vector2) -> void:
@@ -230,12 +303,13 @@ class InstrumentFace extends Control:
 		var alpha := clampf((hint_until - now) * 1.4, 0.0, 1.0)
 		if alpha < 0.001:
 			return
-		for pair in [["Пауза", "Esc"], ["Камера", "C"], ["Хвилі", "3", "2", "1"], ["Вітрила", "S", "W"], ["Кермо", "D", "A"]]:
+		var bindings := PAD_KEYS if gamepad else KEYS
+		for pair in bindings:
 			var name_str: String = pair[0]
 			_text(x, y + 18, name_str, 15, Color(BONE, alpha), false, 1, true)
 			x -= _width(name_str, 15) + 5
 			for i in range(1, pair.size()):
-				var kw := 42.0 if pair[i] == "Esc" else 26.0
+				var kw := maxf(26.0, 16. + _width(pair[i], 14, true))
 				x -= kw + 4
 				_key(x, y, pair[i], alpha, kw)
 			x -= 26.0
@@ -269,7 +343,13 @@ class InstrumentFace extends Control:
 		if selected:
 			draw_rect(area, Color(GOLD, 0.15 if held == choice else 0.078))
 			draw_rect(Rect2(MARGIN, top + 7, 2, 36), GOLD)
-		_key(MARGIN + 12, top + 12, icon, 0.85, 51, selected)
+		if gamepad:
+			if selected:
+				_key(MARGIN + 12, top + 12, "A", 1., 51, true)
+			else:
+				draw_circle(Vector2(MARGIN + 37, top + 25), 2.5, EDGE, true, -1, true)
+		else:
+			_key(MARGIN + 12, top + 12, icon, 0.85, 51, selected)
 		_text(MARGIN + 81, top + 31, title, 17, BONE)
 		var x := PANEL_WIDTH - MARGIN - 16.0
 		if not value.is_empty():
@@ -292,8 +372,11 @@ class InstrumentFace extends Control:
 		zones["resume"] = button
 		draw_rect(button, Color("ffdb9f") if choice == 0 and held < 0 else Color("eec789"))
 		_text(MARGIN + 24, y + 123, "Продовжити плавання", 18, DARK, true)
-		_text(button.end.x - 21, y + 122, "Esc", 15, DARK, false, 1)
+		_text(button.end.x - 21, y + 122, "B  /  Start" if gamepad else "Esc", 15, DARK, false, 1)
 		_caps(MARGIN, y + 191, "СТАН МОРЯ")
+		if gamepad:
+			_key(MARGIN + INNER - 113, y + 173, "A", 1., 26, true)
+			_text(MARGIN + INNER, y + 191, "Вибрати", 15, BONE, false, 1)
 		for i in 3:
 			var w := (INNER - 12) / 3.0
 			var zone := Rect2(MARGIN + i * (w + 6), y + 208, w, 47)
@@ -309,6 +392,18 @@ class InstrumentFace extends Control:
 		_row(y + 433, "mute", "M", "Звук", "Вимкнено" if state.muted else "Увімкнено")
 		_row(y + 483, "fullscreen", "F11", "Повний екран", "Увімкнено" if DisplayServer.window_get_mode() >= DisplayServer.WINDOW_MODE_FULLSCREEN else "Вимкнено")
 		_row(y + 533, "reset", "R", "Повернути початковий ракурс", "")
+		if gamepad:
+			_controller_help(y)
+		else:
+			_keyboard_help(y)
+		var quit_rect := Rect2(MARGIN, y + 777, INNER, 51)
+		zones["quit"] = quit_rect
+		if ITEMS[choice] == "quit":
+			draw_rect(quit_rect, Color(GOLD, 0.12))
+		draw_rect(quit_rect, GOLD if ITEMS[choice] == "quit" else EDGE, false, 1, true)
+		_text(quit_rect.get_center().x, y + 808, "Вийти з гри", 17, BONE, false, 0.5)
+
+	func _keyboard_help(y: float) -> void:
 		_caps(MARGIN, y + 629, "КЕРУВАННЯ")
 		_text(MARGIN, y + 666, "A / D", 16, GOLD, true)
 		_text(MARGIN + 62, y + 666, "Кермо", 16)
@@ -318,12 +413,31 @@ class InstrumentFace extends Control:
 		_text(MARGIN + 363, y + 666, "Прилади", 16)
 		_text(MARGIN, y + 701, "Затисни ліву кнопку миші й потягни для огляду.", 16, LIGHT)
 		_text(MARGIN, y + 729, "Обертай коліщатко, щоб змінити відстань.", 16, LIGHT)
-		var quit_rect := Rect2(MARGIN, y + 777, INNER, 51)
-		zones["quit"] = quit_rect
-		if ITEMS[choice] == "quit":
-			draw_rect(quit_rect, Color(GOLD, 0.12))
-		draw_rect(quit_rect, GOLD if ITEMS[choice] == "quit" else EDGE, false, 1, true)
-		_text(quit_rect.get_center().x, y + 808, "Вийти з гри", 17, BONE, false, 0.5)
+	func _arrow(x: float, y: float, d: Vector2) -> void:
+		var tip := Vector2(x, y - 5) + d * 6
+		_stroke(tip - d * 12, tip, GOLD, 1.6)
+		for side in [-1., 1.]:
+			_stroke(tip, tip - d * 5 + d.orthogonal() * side * 4.5, GOLD, 1.6)
+
+	func _controller_help(y: float) -> void:
+		_caps(MARGIN, y + 629, "ПІД ЧАС ПЛАВАННЯ")
+		var left := MARGIN
+		var mid := MARGIN + 160.
+		var right := MARGIN + 354.
+		for entry in [[left, 666., "LS", "Кермо"], [mid, 666., "RT / LT", "Вітрила"],
+				[right, 666., "X", "Прилади"], [left, 700., "RS", "Огляд"],
+				[mid, 700., "LB / RB", "Масштаб"], [right, 700., "Y", "Камера"],
+				[right, 734., "R3", "Скинути"]]:
+			var col: float = entry[0]
+			var row: float = y + entry[1]
+			_text(col, row, entry[2], 16, GOLD, true)
+			_text(col + (72. if col == mid else 34.), row, entry[3], 16)
+		_arrow(left + 6, y + 734, Vector2.LEFT)
+		_arrow(left + 25, y + 734, Vector2.DOWN)
+		_arrow(left + 44, y + 734, Vector2.RIGHT)
+		_text(left + 64, y + 734, "Хвилі", 16)
+		_arrow(mid + 7, y + 734, Vector2.UP)
+		_text(mid + 37, y + 734, "Час доби", 16)
 
 	func _draw() -> void:
 		if state.is_empty():

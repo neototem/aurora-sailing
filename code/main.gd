@@ -3,9 +3,14 @@ extends Node3D
 ## deformation, spray trajectories and the boat without blocking menu events.
 var nav = preload("res://code/navigation.gd").new()
 var water = preload("res://code/ocean.gd").new()
+var waterline = preload("res://code/waterline.gd").new()
 var sky = preload("res://code/atmosphere.gd").new()
 var ship = preload("res://code/ship.gd").new()
 var camera = preload("res://code/camera_rig.gd").new()
+var controls = preload("res://code/controls.gd").new()
+var spindrift = preload("res://code/spindrift.gd").new()
+var lens = preload("res://code/lens_rain.gd").new()
+var wake = preload("res://code/wake.gd").new()
 var spray = preload("res://code/spray.gd").new()
 var ui = preload("res://code/instruments.gd").new()
 var sound = preload("res://code/soundscape.gd").new()
@@ -23,7 +28,12 @@ const FIXED := 1./60.
 
 func _ready() -> void:
 	testing = get_tree().current_scene!=self or OS.get_cmdline_user_args().has("--qa")
-	if not testing: read_settings()
+	if not testing:
+		var flags := OS.get_cmdline_args()
+		if DisplayServer.get_name()!="headless" and not ("--resolution" in flags or "-w" in flags or "--windowed" in flags or "-f" in flags or "--fullscreen" in flags):
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED)
+		read_settings()
+		if "--economy" in OS.get_cmdline_user_args(): quality=0
 	ship.name="Aurora"
 	sky.name="Atmosphere"
 	camera.name="View"
@@ -31,7 +41,14 @@ func _ready() -> void:
 	spray.name="Weather"
 	ui.name="Instruments"
 	for part in [sky,water,ship,camera,spray,ui]: add_child(part)
+	add_child(wake)
+	wake.configure(water.mat)
 	ui.command.connect(action)
+	add_child(controls)
+	controls.command.connect(action)
+	add_child(spindrift)
+	spindrift.setup(water.mat)
+	add_child(lens)
 	ship.add_child(hardware)
 	ship.add_child(preload("res://art/carvings.glb").instantiate())
 	sound.ship=ship
@@ -119,6 +136,8 @@ func drive(dt:float,turn:float,sheet:float) -> void:
 	step_timer+=dt
 	while step_timer>=FIXED-.00000001:
 		nav.advance(FIXED,turn,sheet)
+		if maxf(absf(nav.pos.x),absf(nav.pos.y))>768.:
+			recenter()
 		water.advance(nav.time,nav.sea)
 		nav.buoyancy(FIXED,water.surface)
 		step_timer-=FIXED
@@ -130,8 +149,12 @@ func draw_world(dt:float) -> void:
 	ship.transform=nav.pose()
 	hardware.update_hardware(dt,nav.heading,nav.rudder,nav.storm)
 	ship.update_ship(nav.time,nav.canvas,nav.lateral,nav.boom,nav.flag,nav.rudder,nav.storm)
+	waterline.update(ship,water,nav,[.816,1.,.683][light_mode]*(1.-nav.storm),quality)
 	camera.place(dt,ship,nav,water.surface)
+	wake.simulate(nav.time,nav.pos,nav.fwd,nav.speed,nav.impact,nav.yaw_rate,quality)
 	water.update_view(camera,nav.pos,nav.fwd,nav.speed)
+	spindrift.update_spindrift(dt,nav.time,nav.sea,nav.storm,nav.air_velocity(),camera,quality)
+	lens.update_lens(dt,nav.time,nav.storm,nav.air_velocity(),camera,nav.impact,quality)
 	spray.update_spray(dt,nav.time,ship,nav.speed,nav.storm,nav.air_velocity(),camera,water.surface)
 
 func instruments() -> void:
@@ -142,10 +165,33 @@ func instruments() -> void:
 
 func _process(dt:float) -> void:
 	dt=minf(.16667,dt)
+	var pad:Vector2=controls.sample(dt,paused,camera)
 	if not paused:
 		var turn:=float(Input.is_physical_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT))-float(Input.is_physical_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
 		var sheet:=float(Input.is_physical_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP))-float(Input.is_physical_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN))
-		drive(dt,turn,sheet)
+		drive(dt,turn if turn!=0. else pad.x,sheet if sheet!=0. else pad.y)
 	if sound!=null:
 		sound.update_sound(dt,nav.time,nav.speed,nav.wind,nav.storm,nav.canvas,nav.attitude.z,nav.impact,camera.view!=0,muted,paused)
 	instruments()
+
+func recenter() -> void:
+	# Keep positions within one kilometre of the local origin. This preserves
+	# submillimetre detail while a voyage and its log can run indefinitely.
+	var shift:Vector2=(nav.pos/1000.).round()*1000.
+	nav.pos-=shift
+	nav.log_distance+=Vector2i(shift)
+	water.translate_domain(shift)
+	spray.translate_domain(shift)
+	wake.anchor-=shift
+	wake.last_pos-=shift
+
+static func _drain_jobs() -> void:
+	pass
+
+func _exit_tree() -> void:
+	# Godot 4.7.2 can wait for an already idle worker when a queue of low-
+	# priority jobs survives shutdown (godotengine/godot#126038). Submit a
+	# low-priority fence after releasing the render targets, then join it.
+	RenderingServer.force_sync()
+	var fence:=WorkerThreadPool.add_task(_drain_jobs,false,"Aurora shutdown fence")
+	WorkerThreadPool.wait_for_task_completion(fence)

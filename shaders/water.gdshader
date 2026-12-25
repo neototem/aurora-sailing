@@ -1,6 +1,7 @@
 shader_type spatial;
 render_mode cull_disabled, fog_disabled, ambient_light_disabled, specular_disabled;
 #include "res://shaders/atmosphere.gdshaderinc"
+#include "res://shaders/swell.gdshaderinc"
 
 uniform sampler3D swells : filter_linear, repeat_enable;
 uniform sampler3D chop : filter_linear, repeat_enable;
@@ -17,13 +18,18 @@ uniform float clock;
 uniform float boat_speed;
 uniform vec2 heading;
 uniform vec2 origin;
-uniform vec2 stretch;
+uniform sampler2D wake_field : filter_linear, repeat_disable;
+uniform bool wake_on=false;
+uniform vec2 wake_anchor;
+uniform vec2 shift_a;
+uniform vec2 shift_b;
+uniform vec2 shift_c;
+varying vec4 wash;
 uniform vec4 stern[24];
-uniform vec3 eye_mirror;
 uniform mat4 reflected_clip;
-uniform float windward;
 varying vec3 wpos;
 varying vec2 grid;
+varying vec2 swell_slope;
 varying vec3 froth;
 varying float breaking;
 varying vec3 shaded;
@@ -34,9 +40,9 @@ void vertex(){
  vec2 p=position.xz;
  float dist=distance(p,CAMERA_POSITION_WORLD.xz);
  grid=p;
- vec4 a=textureLod(swells,vec3(p/208.,phase.x),0.);
- vec4 b=textureLod(chop,vec3(p/42.,phase.y),0.);
- vec4 c=textureLod(ripples,vec3(p/7.872,phase.z),0.);
+ vec4 a=textureLod(swells,vec3((p+shift_a)/208.,phase.x),0.);
+ vec4 b=textureLod(chop,vec3((p+shift_b)/42.,phase.y),0.);
+ vec4 c=textureLod(ripples,vec3((p+shift_c)/7.872,phase.z),0.);
  vec3 offset=((a.rgb-.5)*6.48*intensity.x+(b.rgb-.5)*1.736*intensity.y*(1.-smoothstep(120.,350.,dist))
  +(c.rgb-.5)*.318*intensity.z*(1.-smoothstep(26.,81.,dist)));
  offset.xz*=vec2(.828,.754)/max(1.,intensity.x*.694);
@@ -53,11 +59,28 @@ void vertex(){
  float kelvin=beam-aft*.33;
  float arm=exp(-.127*kelvin*kelvin)*smoothstep(.5,9.,aft)*(1.-smoothstep(14.,58.,aft));
  float interference=arm*(.16*cos(kelvin*2.3)-.061*cos(aft*.87+kelvin*1.42));
- offset.y+=(pressure+interference)*speed;
+ offset.y+=(pressure+interference)*speed*(wake_on?.659:1.);
  offset.xz*=.47+.53*smoothstep(2.,7.,beam+max(0.,abs(longitudinal)-9.));
  position+=offset;
+ vec3 swell=swell_at(position.xz);
+ position.y+=swell.x;
+ swell_slope=swell.yz;
  float trail=0.;
- if(length(r)<119.){
+ wash=vec4(0.);
+ if(wake_on) {
+  // Compute waves stay in world space after each change of course. Use the
+  // displaced coordinates to keep the cusp flush with the hull waterline.
+  vec2 st=(position.xz-wake_anchor)/128.+.5;
+  if(max(abs(st.x-.5),abs(st.y-.5))<.5) {
+   vec2 sx=vec2(.001953125,0.);
+   vec2 sy=sx.yx;
+   vec4 field=textureLod(wake_field,st,0.);
+   float wx=textureLod(wake_field,st+sx,0.).x-textureLod(wake_field,st-sx,0.).x;
+   float wz=textureLod(wake_field,st+sy,0.).x-textureLod(wake_field,st-sy,0.).x;
+   position.y+=field.r*.84;
+   wash=vec4(vec2(wx,wz)*1.63,field.ba);
+  }
+ } else if(length(r)<119.){
   vec2 prev=origin-heading*7.8;
   for(int i=0;i<24;i++){
    vec2 q=stern[i].xy;
@@ -81,15 +104,17 @@ void fragment(){
  float dist=length(eye);
  eye=normalize(eye);
  vec2 p=grid;
- vec4 A=texture(normals_a,vec3(p/208.,phase.x));
- vec4 B=texture(normals_b,vec3(p/42.,phase.y));
- vec4 C=texture(normals_c,vec3(p/7.872,phase.z));
+ vec4 A=texture(normals_a,vec3((p+shift_a)/208.,phase.x));
+ vec4 B=texture(normals_b,vec3((p+shift_b)/42.,phase.y));
+ vec4 C=texture(normals_c,vec3((p+shift_c)/7.872,phase.z));
  float medium=1.-smoothstep(95.,410.,dist);
  float nearfield=1.-smoothstep(25.,152.,dist);
  float small=1.-smoothstep(13.,91.,dist);
  vec2 slopes=(A.xy-.5)*intensity.x*.868;
  slopes+=(B.xy-.5)*intensity.y*.727*medium;
  slopes+=(C.xy-.5)*intensity.z*.53*nearfield;
+ slopes+=wash.xy+swell_slope*1.28;
+ slopes*=1.-.197*wash.z;
  vec4 texA=texture(detail,p*.251+vec2(.021,.069)*clock);
  vec4 texB=texture(detail,p.yx*.427+vec2(.088,-.013)*clock);
  float wind_noise=(.63+texA.w*.49)*(.39+intensity.z*.61);
@@ -156,7 +181,11 @@ void fragment(){
  float trailing=smoothstep(.0,7.,drag_age);
  float filigree=mix(filaments,breakup,trailing);
  float layer=clamp(max(froth.x*.914,froth.y+.231*froth.z),0.,1.035);
- float wake=layer*(.936+filigree*.823);
+ if(wake_on) {
+  float main_wash=clamp(wash.z*.979+wash.w*.244,.0,1.12);
+  layer=max(main_wash,layer*.832);
+ }
+ float wake=layer*(.974+filigree*.923);
  float turbulence=clamp(max(wake,cap*.938),0.,1.094);
  float air=clamp(turbulence+breakup*.962,0.,1.28);
  float lace=film.z*.45+cells.z*.63+texB.z*.23;
@@ -165,11 +194,15 @@ void fragment(){
  bubbles*=1.-smoothstep(93.,422.,dist);
  float foam_bed=smoothstep(.113,.947,turbulence+breakup*.32)*medium;
  vec3 milk=mix(vec3(.021,.271,.269),vec3(.044,.137,.17),storm);
- color=mix(color,milk,clamp(foam_bed*.433,0.,1.));
+ float underwash=wash.w*(.63+.44*film.z+.283*texB.a);
+ color=mix(color,milk,clamp(foam_bed*.433+underwash*.374,0.,.864));
  vec3 white=vec3(.498,.621,.707)*(.55+.494*texA.b)+sun_color*NoL*.587;
  color=mix(color,white*mix(1.,.63,storm),bubbles);
  vec3 mist=mix(vec3(.201,.321,.403),vec3(.156,.211,.255),storm)+sun_color*scatter*.143*(1.-storm);
- float far_haze=1.-exp(-max(.0,dist-35.)*(.00118+storm*.00341));
+ float far_haze=1.-exp(-max(.0,dist-35.)*(.00118+storm*.00418));
+ // Rain and storm clouds scatter cool illumination close to the water.
+ color=mix(color,color*vec3(.794,.811,.81)+vec3(.0095,.015,.022),storm*.734);
+ if(storm>.001) mist=mix(mist,vec3(.176,.228,.274),storm);
  shaded=mix(color,mist,far_haze);
  glitter=min(vec3(21.),sun_color*solar*(1.-bubbles)*(1.-far_haze));
  NORMAL=normalize(mat3(VIEW_MATRIX)*N);
