@@ -1,0 +1,14 @@
+[remap]
+
+importer="glsl"
+type="RDShaderFile"
+uid="uid://dpcijhyf4hnjb"
+path="res://.godot/imported/kelvin.glsl-2635c8e7ce4ce6c7e28bf35d75a34816.res"
+
+[deps]
+
+source_file="res://shaders/kelvin.glsl"
+dest_files=["res://.godot/imported/kelvin.glsl-2635c8e7ce4ce6c7e28bf35d75a34816.res"]
+
+[params]
+

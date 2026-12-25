@@ -1,0 +1,15 @@
+Aurora · Night sky
+
+Deep Star Maps 2020 — Ernie Wright, NASA's Scientific Visualization Studio.
+Source catalogs: Hipparcos and Tycho-2, USNO UCAC3, Gaia Data Release 2
+(Gaia team/ESA). Equatorial map, 4096 x 2048.
+https://svs.gsfc.nasa.gov/4851/
+https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004800/a004851/starmap_2020_4k.exr
+
+CGI Moon Kit — Ernie Wright, NASA's Scientific Visualization Studio.
+LRO / LROC WAC color mosaic by NASA / GSFC / Arizona State University.
+https://svs.gsfc.nasa.gov/4720/
+https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004700/a004720/lroc_color_poles_1k.jpg
+
+Image data used as environment textures. No affiliation or endorsement.
+https://www.nasa.gov/nasa-brand-center/images-and-media/

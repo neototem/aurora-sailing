@@ -30,6 +30,8 @@ var _rain := ShaderMaterial.new()
 var _spray_geom: MultiMeshInstance3D
 var _rain_geom: MultiMeshInstance3D
 var _wind_integral := Vector3.ZERO
+# Domain translation is not wind advection; each rain seed has different drag.
+var _domain_offset := Vector3.ZERO
 var _key_light: DirectionalLight3D
 
 func _cloud(label: String, count: int, mat: ShaderMaterial, seed_value: int) -> MultiMeshInstance3D:
@@ -208,3 +210,26 @@ func update_spray(dt: float, t: float, ship: Node3D, speed: float, storm: float,
 		_rain.set_shader_parameter("clock", t)
 		_rain.set_shader_parameter("wind", wind)
 		_rain.set_shader_parameter("storm", storm)
+
+# Translate positions, not direction/velocity rows. Keep the time history intact
+# and let each rain seed shift by exactly the world rebase, independent of drag.
+func translate_domain(shift:Vector2) -> void:
+	var base:=Vector3(shift.x,0.,shift.y)
+	_domain_offset-=base
+	_rain.set_shader_parameter("domain_offset",_domain_offset)
+	if _last_clock<0.0:
+		return
+	_last_pivot-=base
+	_spray_geom.global_position-=base
+	for i in COUNT:
+		_previous[i*4]-=shift.x
+		_previous[i*4+2]-=shift.y
+		for j in ROWS:
+			var k:=j*ROW_FLOATS+i*4
+			_history[k]-=shift.x
+			_history[k+2]-=shift.y
+	_history_tex.update(_contact_image())
+
+func set_night(dark:bool) -> void:
+	_mist.set_shader_parameter("night",float(dark))
+	_rain.set_shader_parameter("night",float(dark))

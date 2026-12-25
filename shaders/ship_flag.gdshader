@@ -4,6 +4,7 @@ render_mode cull_disabled, diffuse_burley, specular_schlick_ggx;
 uniform float sim_time;
 uniform float orientation;
 uniform float strength;
+uniform sampler2D fabric_texture : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 
 // The hoist remains on the sloping ensign staff. Longer, slower waves carry
 // the body of the cloth; short gusts only excite the free fly edge.
@@ -23,7 +24,8 @@ vec3 fly(vec2 uv) {
     float projected=u*(1.65-.079*body*body);
     vec2 xz=run*projected+crosswind*swell;
     float twist=(v-.5)*.082*body*envelope;
-    return vec3(xz.x,4.09+v*1.036-sag+.49*swell+twist,10.497+.348*v+xz.y);
+    float crease=.019*sin(v*12.7+u*1.62-phase*.616)*u;
+    return vec3(xz.x,4.09+v*1.036-sag+.49*swell+twist+crease,10.497+.348*v+xz.y);
 }
 
 void vertex() {
@@ -31,13 +33,16 @@ void vertex() {
     vec3 a=fly(UV+vec2(.002,.0))-fly(UV-vec2(.002,.0));
     vec3 b=fly(UV+vec2(.0,.002))-fly(UV-vec2(.0,.002));
     NORMAL=normalize(cross(a,b));
+    TANGENT=normalize(a);
+    BINORMAL=normalize(cross(NORMAL,TANGENT));
     VERTEX=p;
 }
 
 void fragment() {
     // Reflective dyed bunting, not emissive paint: keep the Ukrainian
     // yellow and blue separated while allowing the sky and lamps to light it.
-    vec3 dye=mix(vec3(.82,.535,.009),vec3(.006,.141,.59),step(.5,UV.y));
+    float edge_aa=max(.001,fwidth(UV.y));
+    vec3 dye=mix(vec3(.88,.55,.006),vec3(.005,.132,.60),smoothstep(.5-edge_aa*.47,.5+edge_aa*.47,UV.y));
     vec2 m=UV*vec2(1.65,1.036);
     vec2 edge=min(UV,1.-UV)*vec2(1.65,1.036);
     float border=min(edge.x,edge.y);
@@ -49,8 +54,11 @@ void fragment() {
     vec2 visibility=1.-smoothstep(vec2(.17),vec2(.47),fwidth(phase));
     vec2 yarn=cos(TAU*phase)*visibility;
     float weave=.021*yarn.x+.016*yarn.y+.011*yarn.x*yarn.y;
-    float layers=clamp(.55*hem+.65*hoist,0.,1.);
+    float join=1.-smoothstep(.002,.007+edge_aa,abs(UV.y-.5));
+    float layers=clamp(.55*hem+.65*hoist+.24*join,0.,1.);
     ALBEDO=dye*(1.+weave)*(1.-.15*layers);
+    NORMAL_MAP=texture(fabric_texture,UV*vec2(2.66,1.794)).rgb;
+    NORMAL_MAP_DEPTH=.48;
     BACKLIGHT=dye*.25*(1.-.69*layers);
     ROUGHNESS=.79+.05*layers;
     SPECULAR=.19;

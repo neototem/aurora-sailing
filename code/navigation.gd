@@ -11,16 +11,28 @@ const DAMPING = Vector3(.83, .70, .54)
 # This game models the pre-capsize regime, not loss of positive stability.
 const ROLL_RIGHTING_CUBIC := 1.45 # radians^-2
 const ROLL_QUADRATIC_DRAG := .72 # hydrodynamic damping, scaled by roll rate
-# The nine waterplane probes: bow, stern, centre and three port/starboard pairs.
-const BOW := 8.63
-const STERN := 7.97
-const STATION := 5.31
-const TIP_WEIGHT := .105
-const STATION_WEIGHTS := [.20, .29, .20] # combined port and starboard
-const STATION_BEAMS := [2.05, 2.35, 2.05]
-const LONG_MEAN := TIP_WEIGHT * (BOW - STERN)
-const LONG_VARIANCE := TIP_WEIGHT * (BOW * BOW + STERN * STERN) + .4 * STATION * STATION - LONG_MEAN * LONG_MEAN
-const BEAM_VARIANCE := .4 * 2.05 * 2.05 + .29 * 2.35 * 2.35
+# Each strip stores longitudinal arm, half-width of the probes (metres)
+# and area fraction. Area is proportional to beam times strip length.
+# The last, narrow bow strip needs only a centreline sample.
+const STRIPS := [
+	Vector3(-8.250, 1.55, .1792785),
+	Vector3(-4.125, 2.08, .2458474),
+	Vector3( 0.000, 2.10, .2521554),
+	Vector3( 4.200, 1.63, .2084159),
+]
+const BOW_ARM := 8.63
+const BOW_AREA := .1143028
+# First moment of the waterplane (m) and area-normalised second moments
+# (m²) about its centre of flotation. These derive from the strips above.
+const CENTRE_OF_FLOTATION := -.631388
+const PITCH_MOMENT := 28.176113
+const ROLL_MOMENT := 3.160096
+# Wave orbital velocity contributes to damping, but righting and sail load
+# determine equilibrium. A conservative coupling keeps the hull from tracking
+# every short chop as though attached to it.
+const ENTRAINMENT := Vector3(.46,.34,.22)
+var previous_plane := Vector3.ZERO
+var water_velocity := Vector3.ZERO
 
 var pos := Vector2.ZERO
 var heading := .913
@@ -182,43 +194,46 @@ func _equilibrium_roll(load_angle:float) -> float:
 	return theta
 
 func buoyancy(dt:float, water:Callable) -> void:
-	var v := pos+fwd*BOW
-	var bow:float = water.call(v.x,v.y)
-	v = pos-fwd*STERN
-	var aft:float = water.call(v.x,v.y)
-	var mid:float = water.call(pos.x,pos.y)
-	# Weighted least-squares waterplane. On a planar wave all nine probes
-	# agree on heave and slope; short chop is averaged over the waterline.
-	var height := TIP_WEIGHT*(bow+aft)+.10*mid
-	var fore_moment := TIP_WEIGHT*(BOW*bow-STERN*aft)
-	var beam_moment := 0.
-	for i in 3:
-		var station := float(i-1)*STATION
-		var beam:float = STATION_BEAMS[i]
-		var weight:float = STATION_WEIGHTS[i]
-		var center := pos+fwd*station
-		v = center-side*beam
-		var port:float = water.call(v.x,v.y)
-		v = center+side*beam
-		var starboard:float = water.call(v.x,v.y)
-		var mean_height := .5*(port+starboard)
-		height += weight*mean_height
-		fore_moment += weight*station*mean_height
-		beam_moment += weight*beam*.5*(starboard-port)
-	var slope := (fore_moment-LONG_MEAN*height)/LONG_VARIANCE
+	if dt<=.0 and not first: return
+	# Fit one hydrostatic plane to nine samples. Integrating first moments
+	# across the hull keeps a single steep crest from dictating its pitch.
+	var stem := pos+fwd*BOW_ARM
+	var bow:float = water.call(stem.x,stem.y)
+	var surface_height := BOW_AREA*bow
+	var fore_moment := BOW_ARM*surface_height
+	var across_moment := 0.
+	for patch:Vector3 in STRIPS:
+		var centre := pos+fwd*patch.x
+		var beam := side*patch.y
+		var port:float = water.call(centre.x-beam.x,centre.y-beam.y)
+		var starboard:float = water.call(centre.x+beam.x,centre.y+beam.y)
+		var lift := (port+starboard)*.5*patch.z
+		surface_height += lift
+		fore_moment += patch.x*lift
+		across_moment += patch.y*(starboard-port)*.5*patch.z
+	var slope := (fore_moment-CENTRE_OF_FLOTATION*surface_height)/PITCH_MOMENT
 	var pitch := atan(slope)
-	var roll := atan((beam_moment/BEAM_VARIANCE)*cos(pitch))
+	# The ballasted hull is less compliant in roll than a free waterplane:
+	# retain the measured small-wave coupling from the original strip model.
+	var roll := .701*atan((across_moment/ROLL_MOMENT)*cos(pitch))
+	var plane := Vector3(surface_height-CENTRE_OF_FLOTATION*slope,pitch,roll)
 	var turn_heel := atan(speed*yaw_rate/9.81)
 	var roll_load := roll + _heel + turn_heel
-	var level := Vector3(height-LONG_MEAN*slope,pitch,roll_load)
+	var level := Vector3(plane.x,plane.y,roll_load)
 	if first:
+		previous_plane = plane
+		water_velocity = Vector3.ZERO
 		attitude = Vector3(level.x,level.y,_equilibrium_roll(roll_load))
 		motion = Vector3.ZERO
-		depth_at_stem = bow-attitude.x-BOW*sin(attitude.y)
+		depth_at_stem = bow-attitude.x-BOW_ARM*sin(attitude.y)
 		impact = 0.
 		first = false
 	if dt <= 0.:
 		return
+	var rate := (plane-previous_plane)/dt
+	previous_plane = plane
+	var filter := Vector3(1.-exp(-15.8*dt),1.-exp(-8.19*dt),1.-exp(-6.83*dt))
+	water_velocity += (rate-water_velocity)*filter
 	# Stable implicit spring for heave, pitch and roll (different periods
 	# and damping); it does not gain energy after a dropped frame.
 	var k := BASIS_FREQ*BASIS_FREQ
@@ -228,13 +243,17 @@ func buoyancy(dt:float, water:Callable) -> void:
 	var restoring := theta * (1. + ROLL_RIGHTING_CUBIC * theta2)
 	var stiffness := 1. + 3. * ROLL_RIGHTING_CUBIC * theta2
 	var drag := 2. * DAMPING.z * BASIS_FREQ.z + ROLL_QUADRATIC_DRAG * absf(roll_rate)
-	motion = (motion+dt*k*(level-attitude))/(Vector3.ONE+dt*(2.*DAMPING*BASIS_FREQ+dt*k))
+	var old_heave_rate := motion.x
+	var entrained := ENTRAINMENT*water_velocity
+	motion = (motion+dt*(k*(level-attitude)+2.*DAMPING*BASIS_FREQ*entrained))/(Vector3.ONE+dt*(2.*DAMPING*BASIS_FREQ+dt*k))
 	# Linearize the progressive righting arm about the current angle and
 	# include its tangent stiffness in the implicit step. No angle clamp,
 	# pose reset, or discontinuous torque at a chosen heel threshold.
-	motion.z = (roll_rate + dt * k.z * (roll_load - restoring)) / (1. + dt * (drag + dt * k.z * stiffness))
+	motion.z = (roll_rate + dt * (k.z * (roll_load - restoring)+2.*DAMPING.z*BASIS_FREQ.z*entrained.z)) / (1. + dt * (drag + dt * k.z * stiffness))
+	# Water cannot pull a detached hull down faster than free fall.
+	motion.x = maxf(motion.x,old_heave_rate-9.81*dt)
 	attitude += dt*motion
-	var immersion := bow-attitude.x-BOW*sin(attitude.y)
+	var immersion := bow-attitude.x-BOW_ARM*sin(attitude.y)
 	var entry_rate := (immersion-depth_at_stem)/dt
 	impact = maxf(impact*exp(-dt*5.21),smoothstep(.57,4.36,entry_rate)*smoothstep(-.4,.7,immersion))
 	depth_at_stem = immersion

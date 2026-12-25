@@ -1,0 +1,10 @@
+{
+  "name":"aurora-win-resources",
+  "private":true,
+  "type":"module",
+  "dependencies":{
+    "@resvg/resvg-js":"2.6.2",
+    "png-to-ico":"3.0.2",
+    "resedit":"3.1.1"
+  }
+}

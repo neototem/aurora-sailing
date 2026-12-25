@@ -1,0 +1,150 @@
+extends Node
+## Persistent wake, updated on the render thread without CPU readback.
+## The origin of the computational domain is quantized to 25 cm, so motion
+## of the tracking camera never re-samples the wave height or velocity fields.
+const SOLVER = preload("res://shaders/kelvin.glsl")
+const SIZE = 512
+const DX = .25
+const TIMESTEP = 1./60.
+var rd:RenderingDevice
+var program:RID
+var kernel:RID
+var linear:RID
+var fields:Array[RID]=[RID(),RID()]
+var bindings:Array[RID]=[RID(),RID()]
+var views:Array[Texture2DRD]=[]
+var active := false
+var prepared := false
+var cursor := 0
+var anchor := Vector2.ZERO
+var last_pos := Vector2.ZERO
+var last_forward := Vector2.UP
+var last_time := -1.
+var stage := 0.
+var material:ShaderMaterial
+
+func configure(m:ShaderMaterial):
+	material=m
+	rd=RenderingServer.get_rendering_device()
+	if rd==null:return
+	RenderingServer.call_on_render_thread(_allocate)
+
+func _allocate():
+	var spirv:RDShaderSPIRV=SOLVER.get_spirv()
+	if not spirv.compile_error_compute.is_empty():
+		push_error(spirv.compile_error_compute)
+		return
+	var texture_format:=RDTextureFormat.new()
+	texture_format.texture_type=RenderingDevice.TEXTURE_TYPE_2D
+	texture_format.format=RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT
+	texture_format.width=SIZE
+	texture_format.height=SIZE
+	texture_format.usage_bits=RenderingDevice.TEXTURE_USAGE_STORAGE_BIT|RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT|RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT|RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT
+	if not rd.texture_is_format_supported_for_usage(texture_format.format,texture_format.usage_bits):return
+	program=rd.shader_create_from_spirv(spirv,"Aurora / vessel wake")
+	if not program.is_valid():return
+	kernel=rd.compute_pipeline_create(program)
+	var sampling:=RDSamplerState.new()
+	sampling.mag_filter=RenderingDevice.SAMPLER_FILTER_LINEAR
+	sampling.min_filter=RenderingDevice.SAMPLER_FILTER_LINEAR
+	sampling.repeat_u=RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
+	sampling.repeat_v=RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
+	linear=rd.sampler_create(sampling)
+	for i in 2:
+		fields[i]=rd.texture_create(texture_format,RDTextureView.new())
+		rd.texture_clear(fields[i],Color(0,0,0,0),0,1,0,1)
+	for i in 2:
+		var input:=RDUniform.new()
+		input.binding=0
+		input.uniform_type=RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
+		input.add_id(linear)
+		input.add_id(fields[1-i])
+		var output:=RDUniform.new()
+		output.binding=1
+		output.uniform_type=RenderingDevice.UNIFORM_TYPE_IMAGE
+		output.add_id(fields[i])
+		bindings[i]=rd.uniform_set_create([input,output],program,0)
+		if not bindings[i].is_valid():return
+	prepared=true
+
+func simulate(t:float,p:Vector2,fwd:Vector2,speed:float,impact:float,turn:float,quality:int):
+	if not prepared or quality==0:
+		if active:material.set_shader_parameter("wake_on",false)
+		active=false
+		last_time=-1.
+		return
+	if views.is_empty():
+		for i in 2:
+			var v:=Texture2DRD.new()
+			v.texture_rd_rid=fields[i]
+			views.append(v)
+	var reset:=last_time<0. or last_time>t or t-last_time>.32 or p.distance_squared_to(last_pos)>100.
+	if reset:
+		last_time=t-TIMESTEP
+		last_pos=p
+		last_forward=fwd
+		anchor=(p/DX).round()*DX
+		stage=0.
+	var count:=clampi(floori((t-last_time)/TIMESTEP+.000001),0,20)
+	if count==0:return
+	var constants:Array[PackedByteArray]=[]
+	var start:=cursor
+	var freq:=TIMESTEP
+	for i in count:
+		var f:=float(i+1)/count
+		var position:=last_pos.lerp(p,f)
+		var direction:=last_forward.lerp(fwd,f).normalized()
+		var next:=(position/DX).round()*DX
+		var move:=(next-anchor)/DX
+		var offset:=position-next
+		last_time+=freq
+		var pc:=PackedFloat32Array([move.x,move.y,offset.x,offset.y,
+			direction.x,direction.y,speed,freq,last_time,impact,turn,float(reset and i==0)])
+		constants.append(pc.to_byte_array())
+		anchor=next
+		cursor=1-cursor
+		stage+=freq
+	RenderingServer.call_on_render_thread(_dispatch.bind(start,constants))
+	active=true
+	last_pos=p
+	last_forward=fwd
+	material.set_shader_parameter("wake_field",views[cursor])
+	material.set_shader_parameter("wake_anchor",anchor)
+	material.set_shader_parameter("wake_on",true)
+
+# A floating-origin shift changes only the world address of the same
+# texture. Its texels, velocity and persistent foam must not be reset.
+func translate_domain(shift:Vector2) -> void:
+	anchor-=shift
+	last_pos-=shift
+	if is_instance_valid(material):
+		material.set_shader_parameter("wake_anchor",anchor)
+
+func _dispatch(index:int,constants:Array[PackedByteArray]):
+	if not kernel.is_valid():return
+	var cmd:=rd.compute_list_begin()
+	rd.compute_list_bind_compute_pipeline(cmd,kernel)
+	for i in constants.size():
+		if i>0:rd.compute_list_add_barrier(cmd)
+		index=1-index
+		rd.compute_list_bind_uniform_set(cmd,bindings[index],0)
+		rd.compute_list_set_push_constant(cmd,constants[i],48)
+		rd.compute_list_dispatch(cmd,SIZE/8,SIZE/8,1)
+	rd.compute_list_end()
+
+func _exit_tree():
+	if rd==null:return
+	if is_instance_valid(material):
+		material.set_shader_parameter("wake_field",null)
+	for texture in views:
+		texture.texture_rd_rid=RID()
+	RenderingServer.call_on_render_thread(_dispose)
+
+func _dispose():
+	for item in bindings:
+		if item.is_valid() and rd.uniform_set_is_valid(item):rd.free_rid(item)
+	for item in fields:
+		if item.is_valid():rd.free_rid(item)
+	if linear.is_valid():rd.free_rid(linear)
+	if kernel.is_valid():rd.free_rid(kernel)
+	if program.is_valid():rd.free_rid(program)

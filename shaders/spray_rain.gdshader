@@ -6,6 +6,8 @@ uniform float storm;
 uniform vec3 drift;
 uniform vec3 wind;
 uniform float budget = 15500.0;
+uniform float night = 0.0;
+uniform vec3 domain_offset=vec3(0.0);
 uniform vec3 to_sun = vec3(0.18,0.75,-0.63);
 uniform vec3 key_tint = vec3(0.9,0.89,0.82);
 varying flat float strength;
@@ -20,13 +22,13 @@ void vertex() {
 	float fall = mix(9.5,18.0,seed.w);
 	float carry = mix(1.13,0.85,seed.w);
 	vec3 velocity = vec3(wind.x*0.5*carry,-fall,wind.z*0.5*carry);
-	vec3 advected = drift*carry + vec3(0.0,-clock*fall,0.0);
+	vec3 advected = drift*carry + domain_offset + vec3(0.0,-clock*fall,0.0);
 	vec3 delta = mod(seed.xyz*volume+advected-eye,volume)-0.5*volume;
 	vec3 world = eye+delta;
 	vec3 v = (VIEW_MATRIX*vec4(world,1.0)).xyz;
 	vec3 tangent = (VIEW_MATRIX*vec4(velocity,0.0)).xyz;
 	float dist = length(delta);
-	float pixel = max(0.00001,-v.z*2.0/(PROJECTION_MATRIX[1][1]*VIEWPORT_SIZE.y));
+	float pixel = max(0.00001,-v.z*2.0/(abs(PROJECTION_MATRIX[1][1])*VIEWPORT_SIZE.y));
 	// A two-pixel footprint avoids disjoint streaks through temporal/MSAA
 	// reconstruction; opacity compensates for the wider footprint.
 	float width = max(mix(0.0028,0.0065,seed.w),2.36*pixel);
@@ -34,7 +36,7 @@ void vertex() {
 	if(dot(axis,axis)<0.01){ axis=vec2(0.0,1.0); }
 	// Cores vary on a larger scale than the periodic volume; they drift
 	// through it. A clipped streak never teleports near its wrap boundary.
-	vec2 field = (world.xz-drift.xz*0.72)*0.071;
+	vec2 field = (world.xz-domain_offset.xz-drift.xz*0.72)*0.071;
 	float lane = sin(field.x+field.y*0.67+0.43*sin(field.y*1.84));
 	strength = (0.44+0.56*smoothstep(-0.88,0.70,lane)) * smoothstep(0.85,2.85,dist);
 	strength *= (1.0-smoothstep(12.0,21.2,dist))*(1.0-smoothstep(10.2,14.8,abs(delta.y)));
@@ -51,6 +53,6 @@ void vertex() {
 void fragment() {
 	float transverse=1.0-smoothstep(0.06,1.0,abs(UV.x*2.0-1.0));
 	float taper=smoothstep(0.0,0.24,UV.y)*(1.0-smoothstep(0.68,1.0,UV.y));
-	ALBEDO=tint;
+	ALBEDO=tint*mix(1.,.417,night);
 	ALPHA=transverse*taper*strength;
 }

@@ -8,6 +8,7 @@ uniform sampler2D contact_depth : hint_depth_texture, filter_nearest, repeat_dis
 uniform float clock;
 uniform float recent;
 uniform float coverage = 1.0;
+uniform float night = 0.0;
 uniform float budget = 10240.0;
 uniform vec3 to_sun = vec3(0.18, 0.75, -0.63);
 uniform vec3 key_tint = vec3(0.9, 0.89, 0.82);
@@ -66,7 +67,7 @@ void vertex() {
 	vec2 vel = (VIEW_MATRIX*vec4(velocity,0.0)).xy;
 	vec2 axis = vel/max(length(vel),0.0001);
 	if (dot(axis,axis) < 0.01) { axis=vec2(0.0,1.0); }
-	float pixel = max(0.0001,-view_p.z*2.0/(PROJECTION_MATRIX[1][1]*VIEWPORT_SIZE.y));
+	float pixel = max(0.0001,-view_p.z*2.0/(abs(PROJECTION_MATRIX[1][1])*VIEWPORT_SIZE.y));
 	float width = (0.006+0.042*r.y*r.y)*(1.0-0.41*age);
 	// Dense sheets tear into finer droplets while entrained mist expands.
 	width += sheet*(0.049+0.109*r.z)*(0.81-0.25*min(age,1.0))*(1.0-0.19*seed.w);
@@ -109,7 +110,7 @@ void fragment() {
 		mask *= smoothstep(0.0,soft_edge,VERTEX.z-bg.z/max(bg.w,0.000001));
 	}
 	ALBEDO=vec3(1.0);
-	EMISSION=tint;
+	EMISSION=tint*mix(vec3(1.),vec3(.097,.157,.263),night);
 	ALPHA=mask*particle.x;
 }
 

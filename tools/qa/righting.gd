@@ -25,11 +25,12 @@ func _run() -> void:
 			nav.buoyancy(0., plane)
 			var theta: float = nav.attitude.z
 			var balance: float = theta * (1.0 + nav.ROLL_RIGHTING_CUBIC * theta * theta)
-			check(absf(balance - (angle + load)) < .0001, "Wrong equilibrium")
-			check(absf(theta) <= absf(angle + load) + .00001, "Righting arm amplified steady heel")
-			var abs_load := absf(angle + load)
+			var plane_load := .701 * angle + load
+			check(absf(balance - (plane_load)) < .0001, "Wrong equilibrium")
+			check(absf(theta) <= absf(plane_load) + .00001, "Righting arm amplified steady heel")
+			var abs_load := absf(plane_load)
 			if abs_load < .14:
-				check(absf(theta - (angle + load)) < .004, "Small angles distorted")
+				check(absf(theta - (plane_load)) < .004, "Small angles distorted")
 			else:
 				check(absf(theta) < deg_to_rad(58.), "Large equilibrium heel excessive")
 			# A wave crosses from one beam to the other. Implicit damping
