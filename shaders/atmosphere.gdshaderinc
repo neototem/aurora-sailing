@@ -40,8 +40,12 @@ vec3 radiance(vec3 d, float lod) {
 	// Match the sea's distant airlight at the geometric horizon. Above it,
 	// the longer slant path near the horizon veils the panorama first.
 	float forward = pow(max(0.0, dot(d, to_sun)), 6.0);
-	vec3 horizon = mix(vec3(0.197, 0.325, 0.451), vec3(0.276, 0.365, 0.458), storm);
-	horizon += sun_color * (0.237 * forward * (1.0 - storm));
+	vec3 air_base = mix(vec3(0.197, 0.325, 0.451), vec3(0.276, 0.365, 0.458), storm);
+	// Sea mist scatters the local sky. Fixed blue airlight previously drew
+	// a cold stripe beneath a warm sunset. The shared function keeps sea,
+	// visible sky and the reflection probe on one continuous horizon.
+	vec3 horizon = mix(air_base, sky, mix(0.72, 0.35, cloud_cover));
+	horizon += sun_color * (0.10 * forward * (1.0 - storm));
 	float band = 0.024 + 0.037 * cloud_cover + 0.016 * clamp(haze, 0.0, 1.0);
 	float airlight = exp(-max(d.y, 0.0) / band);
 	return mix(sky, horizon, airlight);
