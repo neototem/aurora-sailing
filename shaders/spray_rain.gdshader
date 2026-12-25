@@ -5,37 +5,50 @@ uniform float clock;
 uniform float storm;
 uniform vec3 drift;
 uniform vec3 wind;
+uniform float budget = 15500.0;
+uniform vec3 to_sun = vec3(0.18,0.75,-0.63);
+uniform vec3 key_tint = vec3(0.9,0.89,0.82);
 varying flat float strength;
+varying flat vec3 tint;
 
 void vertex() {
 	vec4 seed = INSTANCE_CUSTOM;
 	vec3 eye = INV_VIEW_MATRIX[3].xyz;
 	vec3 volume = vec3(44.0,30.0,44.0);
-	float fall = mix(13.0,19.0,seed.w);
-	vec3 velocity = vec3(wind.x*0.5,-fall,wind.z*0.5);
-	vec3 free_fall = drift + vec3(0.0,-clock*fall,0.0);
-	// Wrap in world space so turning the camera doesn't drag the rain with it.
-	vec3 delta = mod(seed.xyz*volume+free_fall-eye,volume) - 0.5*volume;
+	// The start grid is world-anchored. Avoid camera-centred sheets and
+	// dead horizontal bands when the ocean rises or falls below sea level.
+	float fall = mix(9.5,18.0,seed.w);
+	float carry = mix(1.13,0.85,seed.w);
+	vec3 velocity = vec3(wind.x*0.5*carry,-fall,wind.z*0.5*carry);
+	vec3 advected = drift*carry + vec3(0.0,-clock*fall,0.0);
+	vec3 delta = mod(seed.xyz*volume+advected-eye,volume)-0.5*volume;
 	vec3 world = eye+delta;
 	vec3 v = (VIEW_MATRIX*vec4(world,1.0)).xyz;
 	vec3 tangent = (VIEW_MATRIX*vec4(velocity,0.0)).xyz;
 	float dist = length(delta);
-	float units = max(0.00001,-v.z*2.0/(PROJECTION_MATRIX[1][1]*VIEWPORT_SIZE.y));
-	float width = max(0.003,1.56*units);
-	vec2 axis = normalize(tangent.xy + vec2(0.0001));
-	strength = smoothstep(0.16,0.98,storm)*smoothstep(0.94,3.3,dist);
-	strength *= (1.0-smoothstep(11.0,21.0,dist)) * (1.0-smoothstep(10.0,14.9,abs(delta.y)));
-	strength *= (0.105+0.16*seed.w)*min(1.0,0.0086/width);
-	strength *= smoothstep(0.3,1.8,-v.z)*smoothstep(-0.5,0.4,world.y);
-	if(strength < 0.0009){ width=0.0; tangent=vec3(0.0); }
-	v += tangent*(UV.y-0.5)*(0.010+seed.w*0.010);
+	float pixel = max(0.00001,-v.z*2.0/(PROJECTION_MATRIX[1][1]*VIEWPORT_SIZE.y));
+	float width = max(mix(0.0028,0.0065,seed.w),1.32*pixel);
+	vec2 axis=tangent.xy/max(length(tangent.xy),0.0001);
+	if(dot(axis,axis)<0.01){ axis=vec2(0.0,1.0); }
+	// Cores vary on a larger scale than the periodic volume; they drift
+	// through it. A clipped streak never teleports near its wrap boundary.
+	vec2 field = (world.xz-drift.xz*0.72)*0.071;
+	float lane = sin(field.x+field.y*0.67+0.43*sin(field.y*1.84));
+	strength = (0.44+0.56*smoothstep(-0.88,0.70,lane)) * smoothstep(0.85,2.85,dist);
+	strength *= (1.0-smoothstep(12.0,21.2,dist))*(1.0-smoothstep(10.2,14.8,abs(delta.y)));
+	strength *= smoothstep(0.29,1.48,-v.z)*smoothstep(0.0,64.0,budget-float(INSTANCE_ID));
+	strength *= (0.11+0.18*seed.w)*min(1.0,0.008/width)*mix(0.63,1.0,storm);
+	if(strength<0.0008){ width=0.0; tangent=vec3(0.0); }
+	v += tangent*(UV.y-0.5)*mix(0.008,0.021,seed.w);
 	v.xy += vec2(axis.y,-axis.x)*(UV.x-0.5)*width;
 	VERTEX=v;
+	float light=pow(max(dot(delta/max(dist,0.001),to_sun),0.0),9.0);
+	tint=vec3(0.45,0.55,0.65)+key_tint*(0.15+0.77*light);
 }
 
 void fragment() {
-	float fade = max(0.0,1.0-abs(UV.x*2.0-1.0));
-	float length_fade=smoothstep(0.,0.29,UV.y)*(1.-smoothstep(0.78,1.0,UV.y));
-	ALBEDO=vec3(.61,.74,.88);
-	ALPHA=fade*length_fade*strength;
+	float transverse=1.0-smoothstep(0.06,1.0,abs(UV.x*2.0-1.0));
+	float taper=smoothstep(0.0,0.24,UV.y)*(1.0-smoothstep(0.68,1.0,UV.y));
+	ALBEDO=tint;
+	ALPHA=transverse*taper*strength;
 }
