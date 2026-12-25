@@ -13,6 +13,10 @@ const AZIMUTH=[.383,-.37,.357]
 const SKY_ENERGY=[.485,1.62,.541]
 # More suspended spray under a low sun; the storm widens the horizon band.
 const SEA_HAZE=[.36,.12,.48]
+const CLOUDS=preload("res://art/squall.hdr")
+var last_squall_frame=-1
+var last_flash=-1.
+var last_squall_azimuth=0.
 var env=Environment.new()
 var sky_material=ShaderMaterial.new()
 var sun=DirectionalLight3D.new()
@@ -93,6 +97,8 @@ func setup(id:int,weather:float,water:ShaderMaterial):
   sun.look_at(sun.global_position-direction,Vector3.UP)
   for mat in [sky_material,sea_mat]:
    mat.set_shader_parameter("panorama",data)
+   mat.set_shader_parameter("squall_clouds",CLOUDS)
+   mat.set_shader_parameter("evening",float(id==2))
    mat.set_shader_parameter("rotation_y",SOURCE_AZIMUTH[id]-az)
    mat.set_shader_parameter("elevation_bias",e-HEIGHT[id])
    mat.set_shader_parameter("to_sun",direction)
@@ -105,10 +111,10 @@ func setup(id:int,weather:float,water:ShaderMaterial):
   sky_material.set_shader_parameter("storm",weather)
   sea_mat.set_shader_parameter("storm",weather)
   var clear_sun:=1.-smoothstep(.05,.97,weather)
-  sun.light_energy=lerpf(.24,[3.00,3.18,3.06][id],clear_sun)
+  sun.light_energy=lerpf(.24,[2.847,3.106,2.394][id],clear_sun)
   sun.light_color=Color.from_string(["ffe0b1","fff7e7","ffcf98"][id],Color.WHITE).lerp(Color("b5d2f2"),weather)
   env.ambient_light_energy=lerpf(.645,.81,weather)
-  fill.light_energy=lerpf(.29,.12,weather)
+  fill.light_energy=lerpf(.29,.12,weather)+maxf(0.,last_flash)*2.73
   env.tonemap_exposure=lerpf([.98,.93,1.0][id],1.07,weather)
 func quality(level:int):
  env.ssao_enabled=level>=1
@@ -116,3 +122,31 @@ func quality(level:int):
  sun.shadow_enabled=true
  sun.directional_shadow_max_distance=140 if level==2 else 110
  RenderingServer.directional_shadow_atlas_set_size([2048,4096,4096][level],true)
+
+
+# The visible sky and reflected water share one time, storm coverage and flash.
+# A 20 Hz cloud clock moves the 4K panorama by <0.07 texel between updates;
+# avoid dirtying the environment's incremental radiance map on every physics tick.
+func storm_light(t:float,cover:float,flash:float,az:float):
+ if sea_mat==null:
+  return
+ var coverage=clampf(cover,0.,1.)
+ var lightning=maxf(0.,flash)*coverage if coverage>.001 else 0.
+ var cloud_frame=int(floor(t*20.))
+ var cloud_tick=coverage>.001 and cloud_frame!=last_squall_frame
+ var flash_changed=not is_equal_approx(last_flash,lightning)
+ var azimuth_changed=lightning>.001 and not is_equal_approx(last_squall_azimuth,az)
+ if cloud_tick or flash_changed or azimuth_changed:
+  for mat in [sky_material,sea_mat]:
+   if cloud_tick:
+    mat.set_shader_parameter("squall_time",float(cloud_frame)/20.)
+   if flash_changed:
+    mat.set_shader_parameter("squall_flash",lightning)
+   if flash_changed or azimuth_changed:
+    mat.set_shader_parameter("squall_azimuth",az)
+  if cloud_tick:
+   last_squall_frame=cloud_frame
+  last_flash=lightning
+  last_squall_azimuth=az
+ # Preserve Kraken's weather-adaptive sea bounce; lightning adds to it.
+ fill.light_energy=lerpf(.29,.12,coverage)+lightning*2.73

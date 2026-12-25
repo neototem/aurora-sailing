@@ -9,6 +9,8 @@ uniform float power_sky = 0.71;
 uniform float storm = 0.0;
 uniform float elevation_bias = 0.0;
 uniform float haze = 0.0;
+uniform float evening = 0.0;
+#include "res://shaders/squall.gdshaderinc"
 
 const vec3 SKY_LUMA = vec3(0.2126, 0.7152, 0.0722);
 
@@ -25,28 +27,35 @@ vec3 radiance(vec3 d, float lod) {
 	float azimuth = atan(d.x, -d.z);
 	float elevation = asin(clamp(d.y, -1.0, 1.0));
 	vec2 uv = vec2(0.5 + (azimuth + rotation_y) / 6.2831853,
-			0.5 - max(0.002, elevation - elevation_bias) / 3.1415926);
+			0.5 - max(0.028, elevation - elevation_bias) / 3.1415926);
 	vec3 sky = max(textureLod(panorama, uv, lod).rgb * power_sky, vec3(0.0));
+	// Late daylight retains the warm low-angle / cooler upper-air grade of
+	// the authored sunset, before the highlight shoulder preserves cloud detail.
+	float low_sun = 1.0 - smoothstep(0.13, 0.64, to_sun.y);
+	float aureole = exp(-max(0.0, elevation) * 3.2) * low_sun;
+	vec3 low_air = mix(vec3(1.025, 0.965, 0.93), vec3(1.26, 0.89, 0.73), evening);
+	vec3 upper_air = mix(vec3(0.975, 1.0, 1.025), vec3(1.035, 0.94, 1.04), evening);
+	sky *= mix(upper_air, low_air, clamp(aureole, 0.0, 1.0));
 	sky = sky_highlight_shoulder(sky);
 
-	// Overcast suppresses chroma and the hard solar source, but retains
-	// cloud-value structure from each authored panorama.
 	float cloud_cover = smoothstep(0.0, 1.0, storm);
-	float luminance = dot(sky, SKY_LUMA);
-	float cloud_value = 0.12 + 0.61 * luminance / (0.50 + luminance);
-	vec3 overcast = cloud_value * vec3(0.61, 0.74, 0.88);
-	sky = mix(sky, overcast, cloud_cover);
 
 	// Match the sea's distant airlight at the geometric horizon. Above it,
 	// the longer slant path near the horizon veils the panorama first.
 	float forward = pow(max(0.0, dot(d, to_sun)), 6.0);
-	vec3 air_base = mix(vec3(0.197, 0.325, 0.451), vec3(0.276, 0.365, 0.458), storm);
+	vec3 air_base = mix(vec3(0.197, 0.325, 0.451), vec3(0.32, 0.20, 0.17), evening);
 	// Sea mist scatters the local sky. Fixed blue airlight previously drew
 	// a cold stripe beneath a warm sunset. The shared function keeps sea,
 	// visible sky and the reflection probe on one continuous horizon.
-	vec3 horizon = mix(air_base, sky, mix(0.72, 0.35, cloud_cover));
-	horizon += sun_color * (0.10 * forward * (1.0 - storm));
-	float band = 0.024 + 0.037 * cloud_cover + 0.016 * clamp(haze, 0.0, 1.0);
+	vec3 horizon = mix(air_base, sky, 0.72);
+	horizon += sun_color * (0.10 * forward);
+	float band = 0.024 + 0.016 * clamp(haze, 0.0, 1.0);
 	float airlight = exp(-max(d.y, 0.0) / band);
-	return mix(sky, horizon, airlight);
+	vec3 clear_sky = mix(sky, horizon, airlight);
+	// The authored moving, HDR-sourced squall already includes horizon mist.
+	// Do not replace a storm's texture with a flat procedural overcast.
+	if (cloud_cover > 0.0001) {
+		return mix(clear_sky, squall_radiance(d, lod), cloud_cover);
+	}
+	return clear_sky;
 }

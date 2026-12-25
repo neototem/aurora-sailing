@@ -145,7 +145,7 @@ void fragment(){
   coords+=wobble*vec2(.32,.59)*clamp(17./dist,.2,1.7);
   vec4 reflection=texture(mirror,coords);
   float clipper=smoothstep(.0,.039,min(min(coords.x,coords.y),min(1.-coords.x,1.-coords.y)));
-  shadow=clipper*reflection.a;
+  shadow=clipper*reflection.a*(1.-smoothstep(47.,76.,length(r)));
   env=mix(env,reflection.rgb*.93,shadow);
  }
  float fresnel=.021+.946*pow(1.-NoV,4.89);
@@ -177,8 +177,16 @@ void fragment(){
  float charge=smoothstep(.29,.74,patch+.29*breaking);
  float cap=.54*A.a+.368*B.a+.07*C.a+max(0.,breaking)*1.19;
  cap*=smoothstep(.27,1.14,intensity.x)*(.886+.533*storm);
- float bow=(froth.y+.21*froth.z)*mix(.13,1.15,charge);
- float churn=froth.x*mix(.62,1.05,film.w);
+ // Stretch the fresh foam along the ship's motion, then allow breakup
+ // into the existing world-space cellular sheet as the wake ages.
+ float drag_age=max(.0,10.6-local.y)/max(1.6,boat_speed);
+ vec2 filament_uv=local*vec2(.247,.068)+vec2(.014,-.005+boat_speed*.055)*clock;
+ vec4 strands=texture(detail,filament_uv+.056*(film.wx-.5));
+ float filaments=(strands.a-.51)*.755+(cells.a-.5)*.45;
+ float trailing=smoothstep(.0,7.,drag_age);
+ float filigree=mix(filaments,(patch-.5)*.74,trailing);
+ float bow=(froth.y+.21*froth.z)*mix(.13,1.15,charge)*clamp(1.+.72*filigree,.62,1.30);
+ float churn=froth.x*mix(.62,1.05,film.w)*clamp(1.+.42*filigree,.78,1.23);
  float turbulence=clamp(max(max(churn,bow),cap),0.,1.342);
  float lace=.52*film.z+.31*cells.z+.17*texB.z;
  float density=turbulence+.53*(patch-.5)+.28*(lace-.5);
@@ -200,7 +208,8 @@ void fragment(){
  color=mix(color,milk,clamp(foam_bed*.39,0.,1.));
  vec3 white=vec3(.542,.662,.71)*(.69+.29*texA.b)+sun_color*NoL*.50;
  color=mix(color,white*mix(1.,.65,storm),bubbles);
- vec3 mist=mix(vec3(.197,.325,.451),vec3(.276,.365,.458),storm)+sun_color*scatter*.237*(1.-storm);
+ vec3 clear_mist=mix(vec3(.197,.325,.451),vec3(.32,.20,.17),evening);
+ vec3 mist=mix(clear_mist,vec3(.156,.211,.255),storm)+sun_color*scatter*.237*(1.-storm);
  // At a grazing view, converge on the scene's own sky radiance, not a
  // fixed blue rim that remains blue during a sunset or overcast transition.
  mist=mix(mist,reflected_sky,.94*(1.-smoothstep(.008,.16,abs(eye.y))));
