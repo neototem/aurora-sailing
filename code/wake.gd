@@ -25,34 +25,49 @@ var material:ShaderMaterial
 
 func configure(m:ShaderMaterial):
 	material=m
+	material.set_shader_parameter("wake_on",false)
+	# Keep the full graphics profile while troubleshooting only compute.
+	if OS.get_cmdline_user_args().has("--analytic-wake"):return
 	rd=RenderingServer.get_rendering_device()
 	if rd==null:return
 	RenderingServer.call_on_render_thread(_allocate)
 
 func _allocate():
-	var spirv:RDShaderSPIRV=SOLVER.get_spirv()
-	if not spirv.compile_error_compute.is_empty():
-		push_error(spirv.compile_error_compute)
+	# Publish the two fields only as a complete pair. Partial allocations
+	# must never turn off the water shader's analytic Kelvin wake.
+	if not _try_allocate():
+		_dispose()
+		push_warning("GPU wake unavailable; using the analytic wake.")
 		return
+	prepared=true
+
+func _try_allocate() -> bool:
+	if not SOLVER.base_error.is_empty() or not SOLVER.get_version_list().has(&""):return false
+	var spirv:RDShaderSPIRV=SOLVER.get_spirv()
+	if spirv==null or not spirv.compile_error_compute.is_empty() or spirv.bytecode_compute.is_empty():return false
 	var texture_format:=RDTextureFormat.new()
 	texture_format.texture_type=RenderingDevice.TEXTURE_TYPE_2D
 	texture_format.format=RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT
 	texture_format.width=SIZE
 	texture_format.height=SIZE
 	texture_format.usage_bits=RenderingDevice.TEXTURE_USAGE_STORAGE_BIT|RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT|RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT|RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT
-	if not rd.texture_is_format_supported_for_usage(texture_format.format,texture_format.usage_bits):return
+	if not rd.texture_is_format_supported_for_usage(texture_format.format,texture_format.usage_bits):return false
+	if not rd.sampler_is_format_supported_for_filter(texture_format.format,RenderingDevice.SAMPLER_FILTER_LINEAR):return false
 	program=rd.shader_create_from_spirv(spirv,"Aurora / vessel wake")
-	if not program.is_valid():return
+	if not program.is_valid():return false
 	kernel=rd.compute_pipeline_create(program)
+	if not kernel.is_valid() or not rd.compute_pipeline_is_valid(kernel):return false
 	var sampling:=RDSamplerState.new()
 	sampling.mag_filter=RenderingDevice.SAMPLER_FILTER_LINEAR
 	sampling.min_filter=RenderingDevice.SAMPLER_FILTER_LINEAR
 	sampling.repeat_u=RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	sampling.repeat_v=RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	linear=rd.sampler_create(sampling)
+	if not linear.is_valid():return false
 	for i in 2:
 		fields[i]=rd.texture_create(texture_format,RDTextureView.new())
-		rd.texture_clear(fields[i],Color(0,0,0,0),0,1,0,1)
+		if not fields[i].is_valid():return false
+		if rd.texture_clear(fields[i],Color(0,0,0,0),0,1,0,1)!=OK:return false
 	for i in 2:
 		var input:=RDUniform.new()
 		input.binding=0
@@ -64,8 +79,8 @@ func _allocate():
 		output.uniform_type=RenderingDevice.UNIFORM_TYPE_IMAGE
 		output.add_id(fields[i])
 		bindings[i]=rd.uniform_set_create([input,output],program,0)
-		if not bindings[i].is_valid():return
-	prepared=true
+		if not bindings[i].is_valid():return false
+	return true
 
 func simulate(t:float,p:Vector2,fwd:Vector2,speed:float,impact:float,turn:float,quality:int):
 	if not prepared or quality==0:
@@ -148,3 +163,9 @@ func _dispose():
 	if linear.is_valid():rd.free_rid(linear)
 	if kernel.is_valid():rd.free_rid(kernel)
 	if program.is_valid():rd.free_rid(program)
+	# Also safe on shutdown after a partial initialization failure.
+	bindings.fill(RID())
+	fields.fill(RID())
+	linear=RID()
+	kernel=RID()
+	program=RID()
