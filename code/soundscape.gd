@@ -31,7 +31,12 @@ var bow_hit := 0.0
 var spray_in := 0.0
 var creak_in := 3.0
 var flap_in := 2.0
-var clap_in := 8.0
+var clap_in := 6.0
+var flash := 0.0
+var flash_azimuth := 0.0
+var flash_age := 1.0
+var flash_strength := 0.0
+var thunder_delay := 0.0
 var next_creak := 0
 var next_splash := false
 
@@ -77,6 +82,19 @@ func _ready() -> void:
 			player.play(rng.randf() * recording.get_length())
 
 func _exit_tree() -> void:
+	# stop() queues the decoder release on the audio thread. Let that
+	# thread mix its final buffer before Godot tears down the server.
+	for p in voices.values():
+		p.stop()
+		p.stream = null
+	voices.clear()
+	var deadline := Time.get_ticks_msec() + 150
+	var elapsed := AudioServer.get_time_since_last_mix()
+	while Time.get_ticks_msec() < deadline:
+		OS.delay_msec(2)
+		var current := AudioServer.get_time_since_last_mix()
+		if current < elapsed: break
+		elapsed = current
 	var index := AudioServer.get_bus_index(mix_bus)
 	if index > 0:
 		AudioServer.remove_bus(index)
@@ -94,6 +112,31 @@ func _spot(key: StringName, level: float, rate: float) -> void:
 	p.pitch_scale = rate
 	p.play()
 
+func _lightning(dt: float, storm: float, muted: bool) -> void:
+	# The flash and its delayed sound share a simulation clock. Squalls
+	# continue silently when muted but pause together with the sea.
+	if thunder_delay > 0.:
+		thunder_delay -= dt
+		if thunder_delay <= 0. and not muted:
+			_spot(&"thunder", .38 + .46 * flash_strength, rng.randf_range(.86, 1.04))
+	if storm > .74:
+		clap_in -= dt
+		if clap_in <= 0.:
+			var distance_m := rng.randf_range(720., 1950.)
+			flash_azimuth = rng.randf_range(-PI, PI)
+			flash_strength = lerpf(.91, .42, (distance_m - 720.) / 1230.)
+			flash_age = 0.
+			thunder_delay = distance_m / 343.
+			clap_in = rng.randf_range(33., 76.)
+	elif storm < .16:
+		clap_in = 5.2
+	# A single diffuse pulse with a softer afterglow.
+	if flash_age < .85:
+		flash = flash_strength * exp(-flash_age * 6.8)
+		flash_age += dt
+	else:
+		flash = 0.
+
 func update_sound(dt: float, t: float, speed: float, wind: float, storm: float,
 		trim: float, heel: float, impact: float, deck: bool, muted: bool, paused: bool) -> void:
 	# Fade before suspending decoder clocks so pause resumes the same wave.
@@ -105,6 +148,8 @@ func update_sound(dt: float, t: float, speed: float, wind: float, storm: float,
 		sleeping = suspend
 		for p in voices.values():
 			p.stream_paused = sleeping
+	if not paused and dt > 0.:
+		_lightning(dt, storm, muted)
 	if quiet or dt <= 0.:
 		previous_trim = trim
 		previous_heel = heel
@@ -160,10 +205,3 @@ func update_sound(dt: float, t: float, speed: float, wind: float, storm: float,
 		var tension := .08 + .12 * rig + .16 * luff + (.17 if hauling else 0.)
 		_spot(&"snap" if short_flap else &"canvas", detail * tension, rng.randf_range(.85, 1.13))
 		flap_in = (3.3 if short_flap else 8.8) + rng.randf_range(1.1, 9.) * (1. - .7 * luff)
-	if storm > .74:
-		clap_in -= dt
-		if clap_in <= 0.:
-			_spot(&"thunder", rng.randf_range(.59, .81), rng.randf_range(.84, 1.07))
-			clap_in = rng.randf_range(33., 76.)
-	elif storm < .16:
-		clap_in = 6.

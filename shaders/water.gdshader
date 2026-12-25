@@ -106,8 +106,8 @@ void fragment(){
  float lift=clamp(.42+.224*wpos.y/max(.59,intensity.x)+.66*breaking,.0,1.3);
  float thickness=pow(lift,2.)*(.23+.77*scatter);
  // Wavelength-dependent absorption and light transmitted through crests.
- vec3 trans=vec3(.006,.254,.237)*thickness;
- ocean+=vec3(.002,.031,.047)*lift+trans*1.42+vec3(.001,.011,.017)*NoL;
+ vec3 trans=vec3(.006,.201,.203)*thickness;
+ ocean+=vec3(.002,.031,.047)*lift+trans*1.244+vec3(.001,.011,.017)*NoL;
  ocean*=mix(vec3(1.),vec3(.63,.667,.763),storm);
  vec3 env=radiance(normalize(vec3(R.x,abs(R.y),R.z)),3.68);
  float shadow=0.;
@@ -124,7 +124,7 @@ void fragment(){
   coords+=wobble*vec2(.32,.59)*clamp(17./dist,.2,1.7);
   vec4 reflection=texture(mirror,coords);
   float clipper=smoothstep(.0,.039,min(min(coords.x,coords.y),min(1.-coords.x,1.-coords.y)));
-  shadow=clipper*reflection.a;
+  shadow=clipper*reflection.a*(1.-smoothstep(47.,76.,length(r)));
   env=mix(env,reflection.rgb*.93,shadow);
  }
  float fresnel=.021+.946*pow(1.-NoV,4.89);
@@ -147,18 +147,28 @@ void fragment(){
  float breakup=(film.w-.5)*.837+(cells.a-.5)*.543+(texA.z-.5)*.28;
  float cap=.54*A.a+.368*B.a+.07*C.a+max(0.,breaking)*1.19;
  cap*=smoothstep(.27,1.14,intensity.x)*(.886+.533*storm);
- float wake=max(froth.x*.933,froth.y+.432*froth.z);
- float turbulence=clamp(max(wake,cap),0.,1.342);
- float air=clamp(turbulence+breakup*.716,0.,1.34);
+ // Fresh aerated water follows the vessel. Streaks stretch along the
+ // local flow, break up as the foam expands, and decay into small bubbles.
+ float drag_age=max(.0,10.6-local.y)/max(1.6,boat_speed);
+ vec2 filament_uv=local*vec2(.247,.068)+vec2(.014,-.005+boat_speed*.055)*clock;
+ vec4 strands=texture(detail,filament_uv+.056*(film.wx-.5));
+ float filaments=(strands.a-.51)*.755+(cells.a-.5)*.45;
+ float trailing=smoothstep(.0,7.,drag_age);
+ float filigree=mix(filaments,breakup,trailing);
+ float layer=clamp(max(froth.x*.914,froth.y+.231*froth.z),0.,1.035);
+ float wake=layer*(.936+filigree*.823);
+ float turbulence=clamp(max(wake,cap*.938),0.,1.094);
+ float air=clamp(turbulence+breakup*.962,0.,1.28);
  float lace=film.z*.45+cells.z*.63+texB.z*.23;
- float bubbles=smoothstep(.748,1.13,air+lace*.412)*smoothstep(.112,.652,turbulence);
+ float bubbles=smoothstep(.773,1.216,air+lace*.406)*smoothstep(.134,.698,turbulence);
+ bubbles*=clamp(.839+.294*(texA.z-.5)+.314*(cells.z-.5)+.217*(film.w-.5),.37,1.0);
  bubbles*=1.-smoothstep(93.,422.,dist);
  float foam_bed=smoothstep(.113,.947,turbulence+breakup*.32)*medium;
  vec3 milk=mix(vec3(.021,.271,.269),vec3(.044,.137,.17),storm);
- color=mix(color,milk,clamp(foam_bed*.494,0.,1.));
- vec3 white=vec3(.542,.687,.761)*(.61+.33*texA.b)+sun_color*NoL*.62;
+ color=mix(color,milk,clamp(foam_bed*.433,0.,1.));
+ vec3 white=vec3(.498,.621,.707)*(.55+.494*texA.b)+sun_color*NoL*.587;
  color=mix(color,white*mix(1.,.63,storm),bubbles);
- vec3 mist=mix(vec3(.197,.325,.451),vec3(.276,.365,.458),storm)+sun_color*scatter*.237*(1.-storm);
+ vec3 mist=mix(vec3(.201,.321,.403),vec3(.156,.211,.255),storm)+sun_color*scatter*.143*(1.-storm);
  float far_haze=1.-exp(-max(.0,dist-35.)*(.00118+storm*.00341));
  shaded=mix(color,mist,far_haze);
  glitter=min(vec3(21.),sun_color*solar*(1.-bubbles)*(1.-far_haze));

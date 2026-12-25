@@ -10,7 +10,9 @@ const WARMTH=[Vector3(1.0,.746,.482), Vector3(1.0,.946,.849), Vector3(1.0,.61,.2
 const SOLAR_ANGLE=[.103,.836,.087]
 const HEIGHT=[.08130,.836,.07056]
 const AZIMUTH=[.383,-.37,.357]
-const SKY_ENERGY=[.485,1.62,.541]
+const SKY_ENERGY=[.245,.828,.252]
+const CLOUDS=preload("res://art/squall.hdr")
+var last_flash=-1.
 var env=Environment.new()
 var sky_material=ShaderMaterial.new()
 var sun=DirectionalLight3D.new()
@@ -39,7 +41,7 @@ func _ready():
  env.tonemap_exposure=1.04
  env.tonemap_white=5.0
  env.glow_enabled=true
- env.glow_intensity=.345
+ env.glow_intensity=.292
  env.glow_bloom=.022
  env.glow_strength=.915
  env.glow_hdr_threshold=1.38
@@ -74,7 +76,7 @@ func _ready():
  fill.light_cull_mask=1
  fill.shadow_enabled=false
  fill.light_color=Color("a8d8f8")
- fill.light_energy=.383
+ fill.light_energy=.267
  fill.name="Sea bounce"
  add_child(fill)
  fill.look_at(Vector3(-.401,.318,-.21))
@@ -91,6 +93,8 @@ func setup(id:int,weather:float,water:ShaderMaterial):
   sun.look_at(-incoming)
   for mat in [sky_material,sea_mat]:
    mat.set_shader_parameter("panorama",data)
+   mat.set_shader_parameter("squall_clouds",CLOUDS)
+   mat.set_shader_parameter("evening",float(id==2))
    mat.set_shader_parameter("rotation_y",SOURCE_AZIMUTH[id]-az)
    mat.set_shader_parameter("elevation_bias",e-HEIGHT[id])
    mat.set_shader_parameter("to_sun",direction)
@@ -101,9 +105,9 @@ func setup(id:int,weather:float,water:ShaderMaterial):
   previous_weather=weather
   sky_material.set_shader_parameter("storm",weather)
   sea_mat.set_shader_parameter("storm",weather)
-  sun.light_energy=lerpf([3.17,3.282,3.62][id],.326,weather)
+  sun.light_energy=lerpf([2.847,3.106,2.394][id],.326,weather)
   sun.light_color=Color.from_string(["ffe0b1","fff7e7","ffcf98"][id],Color.WHITE).lerp(Color("b5d2f2"),weather)
-  env.ambient_light_energy=lerpf(.645,.87,weather)
+  env.ambient_light_energy=lerpf(.735,.843,weather)
   env.tonemap_exposure=lerpf([1.04,.966,1.02][id],1.2,weather)
 func quality(level:int):
  env.ssao_enabled=level>=1
@@ -111,3 +115,14 @@ func quality(level:int):
  sun.shadow_enabled=true
  sun.directional_shadow_max_distance=140 if level==2 else 110
  RenderingServer.directional_shadow_atlas_set_size([2048,4096,4096][level],true)
+
+func storm_light(t:float,cover:float,flash:float,az:float):
+ var lightning=flash*cover
+ if cover>.001:
+  for mat in [sky_material,sea_mat]:
+   mat.set_shader_parameter("squall_time",t)
+   mat.set_shader_parameter("squall_flash",lightning)
+   mat.set_shader_parameter("squall_azimuth",az)
+ if last_flash!=lightning:
+  fill.light_energy=.267+lightning*2.73
+  last_flash=lightning

@@ -75,10 +75,10 @@ func place(dt:float,ship:Node3D,nav,water:Callable) -> void:
 		look_at_from_position(eye,center,Vector3.UP)
 	else:
 		near=.054
-		fov=(66.0 if view==1 else 64.4)*distance_scale
-		var local_eye:=Vector3(.662,4.196,-8.13) if view==1 else Vector3(.341,4.469,9.291)
+		fov=(66.0 if view==1 else 66.3)*distance_scale
+		var local_eye:=Vector3(.592,4.041,-8.414) if view==1 else Vector3(.293,4.345,9.68)
 		var eye:=ship.to_global(local_eye)
-		var head:=Basis(Vector3.UP,-yaw)*Basis(Vector3.RIGHT,pitch-(.165 if view==1 else .174))
+		var head:=Basis(Vector3.UP,-yaw)*Basis(Vector3.RIGHT,pitch-(.165 if view==1 else .233))
 		var dir:=ship.global_basis*head*Vector3.FORWARD
 		var up:=Vector3.UP.lerp(ship.global_basis.y,.532)
 		look_at_from_position(eye,eye+dir,up)

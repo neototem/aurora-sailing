@@ -4,8 +4,8 @@ void sky() {
  vec3 d=normalize(EYEDIR);
  vec3 sky_col=radiance(d,0.0);
  float r=length(d-to_sun);
- float halo=exp(-12.*r)*.78 + .012/(.0019+r*r);
- float disc=1.-smoothstep(.0061,.0069,r);
+ float halo=exp(-13.*r)*.306 + .00121/(.00082+r*r);
+ float disc=1.-smoothstep(.0069,.0078,r);
  if (AT_CUBEMAP_PASS) {
   COLOR=min(sky_col,vec3(2.6));
  } else {

@@ -21,20 +21,22 @@ void vertex() {
 	vec3 tangent = (VIEW_MATRIX*vec4(velocity,0.0)).xyz;
 	float dist = length(delta);
 	float units = max(0.00001,-v.z*2.0/(PROJECTION_MATRIX[1][1]*VIEWPORT_SIZE.y));
-	float width = max(0.003,1.56*units);
+	// A two-pixel reconstruction footprint keeps distant streaks continuous
+	// through MSAA. Scale their transmission by distance to avoid thick lines.
+	float width = max(0.003,2.36*units);
 	vec2 axis = normalize(tangent.xy + vec2(0.0001));
 	strength = smoothstep(0.16,0.98,storm)*smoothstep(0.94,3.3,dist);
 	strength *= (1.0-smoothstep(11.0,21.0,dist)) * (1.0-smoothstep(10.0,14.9,abs(delta.y)));
-	strength *= (0.105+0.16*seed.w)*min(1.0,0.0086/width);
+	strength *= (0.078+0.13*seed.w)*min(1.0,0.011/width);
 	strength *= smoothstep(0.3,1.8,-v.z)*smoothstep(-0.5,0.4,world.y);
 	if(strength < 0.0009){ width=0.0; tangent=vec3(0.0); }
-	v += tangent*(UV.y-0.5)*(0.010+seed.w*0.010);
+	v += tangent*(UV.y-0.5)*(0.009+seed.w*0.007);
 	v.xy += vec2(axis.y,-axis.x)*(UV.x-0.5)*width;
 	VERTEX=v;
 }
 
 void fragment() {
-	float fade = max(0.0,1.0-abs(UV.x*2.0-1.0));
+	float fade = 1.0-smoothstep(0.0,1.0,abs(UV.x*2.0-1.0));
 	float length_fade=smoothstep(0.,0.29,UV.y)*(1.-smoothstep(0.78,1.0,UV.y));
 	ALBEDO=vec3(.61,.74,.88);
 	ALPHA=fade*length_fade*strength;

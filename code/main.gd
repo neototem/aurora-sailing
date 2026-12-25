@@ -8,7 +8,8 @@ var ship = preload("res://code/ship.gd").new()
 var camera = preload("res://code/camera_rig.gd").new()
 var spray = preload("res://code/spray.gd").new()
 var ui = preload("res://code/instruments.gd").new()
-var sound
+var sound = preload("res://code/soundscape.gd").new()
+var hardware = preload("res://code/fittings.gd").new()
 var light_mode := 0
 var quality := 2
 var paused := false
@@ -31,10 +32,10 @@ func _ready() -> void:
 	ui.name="Instruments"
 	for part in [sky,water,ship,camera,spray,ui]: add_child(part)
 	ui.command.connect(action)
-	if ResourceLoader.exists("res://code/soundscape.gd"):
-		sound=load("res://code/soundscape.gd").new()
-		sound.ship=ship
-		add_child(sound)
+	ship.add_child(hardware)
+	ship.add_child(preload("res://art/carvings.glb").instantiate())
+	sound.ship=ship
+	add_child(sound)
 	apply_quality()
 	water.advance(nav.time,nav.sea)
 	nav.buoyancy(0.,water.surface)
@@ -125,7 +126,9 @@ func drive(dt:float,turn:float,sheet:float) -> void:
 
 func draw_world(dt:float) -> void:
 	sky.setup(light_mode,nav.storm,water.mat)
+	sky.storm_light(nav.time,nav.storm,sound.flash,sound.flash_azimuth)
 	ship.transform=nav.pose()
+	hardware.update_hardware(dt,nav.heading,nav.rudder,nav.storm)
 	ship.update_ship(nav.time,nav.canvas,nav.lateral,nav.boom,nav.flag,nav.rudder,nav.storm)
 	camera.place(dt,ship,nav,water.surface)
 	water.update_view(camera,nav.pos,nav.fwd,nav.speed)

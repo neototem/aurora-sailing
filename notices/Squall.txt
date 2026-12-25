@@ -1,0 +1,13 @@
+Aurora — storm sky
+
+squall.hdr is the original 4K Mud Road (Pure Sky) HDR panorama.
+Photography by Sergey Rudavin, sky edits by Jarod Guest.
+https://polyhaven.com/a/mud_road_puresky
+https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/4k/mud_road_puresky_4k.hdr
+
+Poly Haven, CC0 1.0 Universal
+https://polyhaven.com/license
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Cloud contrast, movement, horizon haze and sheet lightning are rendered
+in real time in the game's sky and sea shaders.

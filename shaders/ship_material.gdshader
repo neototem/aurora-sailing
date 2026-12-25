@@ -105,12 +105,16 @@ void fragment(){
         }
     }else if(surface_type==1){
         // Brass flashes at grazing angles, darker where handling has worn it.
-        metallic=.873;
-        c=mix(vec3(.726,.365,.091),vec3(.956,.707,.279),COLOR.g);
-        c=mix(c,vec3(.255,.224,.105),smoothstep(.688,.83,r)*.75);
-        rough=.173+.207*patina;
-        depth=.166;
-        polish=.231;
+        float brass = smoothstep(.389,.711,COLOR.g);
+        float brushing=texture(wear,vec2(local.x+local.z,local.y*8.3)).r;
+        float oxidation=smoothstep(.508,.769,.48*brushing+.52*r);
+        metallic=.887-.148*oxidation;
+        c=mix(vec3(.505,.253,.072),vec3(.761,.486,.166),brass);
+        c=mix(c,vec3(.182,.143,.068),oxidation*.58);
+        c*=.903+.182*patina;
+        rough=.181+.168*patina+.121*brushing+.082*oxidation;
+        depth=.334;
+        polish=.142;
     }else if(surface_type==2){
         c=vec3(.014,.037,.052);
         metallic=.61;
