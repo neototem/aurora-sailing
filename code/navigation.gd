@@ -213,7 +213,9 @@ func buoyancy(dt:float, water:Callable) -> void:
 		across_moment += patch.y*(starboard-port)*.5*patch.z
 	var slope := (fore_moment-CENTRE_OF_FLOTATION*surface_height)/PITCH_MOMENT
 	var pitch := atan(slope)
-	var roll := atan((across_moment/ROLL_MOMENT)*cos(pitch))
+	# The ballasted hull is less compliant in roll than a free waterplane:
+	# retain the measured small-wave coupling from the original strip model.
+	var roll := .701*atan((across_moment/ROLL_MOMENT)*cos(pitch))
 	var plane := Vector3(surface_height-CENTRE_OF_FLOTATION*slope,pitch,roll)
 	var turn_heel := atan(speed*yaw_rate/9.81)
 	var roll_load := roll + _heel + turn_heel

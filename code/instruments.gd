@@ -125,7 +125,14 @@ class InstrumentFace extends Control:
 			if not msg.is_empty():
 				message = msg
 				message_at = now
-		var changed := state.is_empty() or menu != show_menu or (not state.is_empty() and bool(state.hidden) != bool(next.hidden))
+		var changed := state.is_empty() or menu != show_menu
+		# Button commands are discrete, not readings. Never delay a camera,
+		# weather, light, mute or quality change behind the 30Hz gauge rate.
+		if not state.is_empty():
+			for key in ["hidden","camera","light","weather","quality","muted","horizon"]:
+				if state.get(key) != next.get(key):
+					changed = true
+					break
 		if menu != show_menu:
 			menu = show_menu
 			mouse_filter = MOUSE_FILTER_STOP if menu else MOUSE_FILTER_IGNORE
@@ -141,7 +148,10 @@ class InstrumentFace extends Control:
 		visible = menu or not bool(next.hidden)
 		# The horizon and vessel render at full framerate. Rebuild the compass
 		# and text draw list at instrument rate; hidden means no canvas overdraw.
-		if not visible or (not menu and not changed and now < next_gauge_draw):
+		if not visible:
+			state = next.duplicate()
+			return
+		if not menu and not changed and now < next_gauge_draw:
 			return
 		state = next.duplicate()
 		next_gauge_draw = now + 1.0 / 30.0
