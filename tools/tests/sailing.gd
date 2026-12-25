@@ -185,6 +185,11 @@ func keyboard_and_mouse() -> void:
 	expect(camera.orbit == 0. and camera.tilt == 0. and camera.zoom == 1., "restore camera")
 	for k in [1, 2, 0]:
 		key(KEY_C)
+		if k==0:
+			key(KEY_T)
+			tick()
+			expect(game.light_mode==3 and game.sky.time_id==3 and game.sky.catalog!=null,"night sky and star catalog")
+			expect(game.dark and game.water.mat.get_shader_parameter("night")==1.,"night water and illumination")
 		key(KEY_T)
 		tick()
 		var eye: Vector3 = game.ship.to_local(camera.global_position)

@@ -14,7 +14,9 @@ var wake = preload("res://code/wake.gd").new()
 var spray = preload("res://code/spray.gd").new()
 var ui = preload("res://code/instruments.gd").new()
 var sound = preload("res://code/soundscape.gd").new()
+var dark := false
 var hardware = preload("res://code/fittings.gd").new()
+var lamps = preload("res://code/lamps.gd").new()
 var light_mode := 0
 var quality := 2
 var paused := false
@@ -50,6 +52,7 @@ func _ready() -> void:
 	spindrift.setup(water.mat)
 	add_child(lens)
 	ship.add_child(hardware)
+	ship.add_child(lamps)
 	ship.add_child(preload("res://art/carvings.glb").instantiate())
 	sound.ship=ship
 	add_child(sound)
@@ -91,7 +94,7 @@ func action(cmd:String) -> void:
 			return
 		"camera": camera.choose((camera.view+1)%3)
 		"reset": camera.choose(0)
-		"light": light_mode=(light_mode+1)%3
+		"light": light_mode=(light_mode+1)%4
 		"weather0","weather1","weather2": nav.select_weather(cmd.right(1).to_int())
 		"mute":
 			muted=not muted
@@ -149,7 +152,16 @@ func draw_world(dt:float) -> void:
 	ship.transform=nav.pose()
 	hardware.update_hardware(dt,nav.heading,nav.rudder,nav.storm)
 	ship.update_ship(nav.time,nav.canvas,nav.lateral,nav.boom,nav.flag,nav.rudder,nav.storm)
-	waterline.update(ship,water,nav,[.816,1.,.683][light_mode]*(1.-nav.storm),quality)
+	lamps.update_lamps(nav.time,float(light_mode==3),nav.storm)
+	if dark!=(light_mode==3):
+		dark=light_mode==3
+		ship.finishes[2].set_shader_parameter("lanterns",float(dark))
+		ship.finishes[7].set_shader_parameter("lanterns",float(dark))
+		spray.set_night(dark)
+	if dark:
+		for lamp in ship.lanterns: lamp.light_energy*=2.58
+		water.lamp_positions(ship.transform)
+	waterline.update(ship,water,nav,[.816,1.,.683,.0][light_mode]*(1.-nav.storm),quality)
 	camera.place(dt,ship,nav,water.surface)
 	wake.simulate(nav.time,nav.pos,nav.fwd,nav.speed,nav.impact,nav.yaw_rate,quality)
 	water.update_view(camera,nav.pos,nav.fwd,nav.speed)

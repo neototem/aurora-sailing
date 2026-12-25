@@ -48,7 +48,7 @@ func update_spindrift(_dt: float, t: float, sea: float, storm: float, wind: Vect
 	_field.multimesh.visible_instance_count = MEDIUM_COUNT if medium else FULL_COUNT
 	var eye := camera.global_position
 	_field.global_position = Vector3(eye.x, 0, eye.z)
-	for key in [&"long_waves", &"phase", &"intensity", &"origin", &"heading", &"sun_color", &"to_sun"]:
+	for key in [&"night", &"long_waves", &"phase", &"intensity", &"origin", &"heading", &"sun_color", &"to_sun"]:
 		_material.set_shader_parameter(key, _sea.get_shader_parameter(key))
 	for key in [&"shift_a", &"shift_b", &"shift_c"]:
 		var shift = _sea.get_shader_parameter(key)

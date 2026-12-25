@@ -5,6 +5,7 @@ uniform int surface_type = 0;
 uniform int rigging_kind = 0;
 instance uniform float drop = 0.;
 uniform float wet_weather = 0.0;
+uniform float lanterns=0.0;
 uniform sampler2D wash : filter_linear, repeat_disable;
 uniform bool has_wash = false;
 uniform float sea_time = 0.;
@@ -211,7 +212,12 @@ void fragment(){
         metallic=.61;
         polish=.86;
         rough=.079;
-        glow=vec3(.081,.027,.004)*(.48+wet_weather);
+        float room=.75+.25*sin(floor(local.z*1.451)*1.419+local.x*.7);
+        glow=vec3(.066,.024,.004)*(.41+wet_weather)+lanterns*vec3(1.65,.604,.109)*room;
+        if(lanterns>.5){
+            float slat=abs(fract(12.71*local.y)-.5);
+            glow*=mix(.57,1.,smoothstep(.05,.16,slat));
+        }
     }else if(surface_type==3){
         float turn=(UV.x*3.+UV.y*14.7)*6.283185;
         float fade=1.-smoothstep(.32,2.9,fwidth(turn));
@@ -240,7 +246,7 @@ void fragment(){
         polish=.23+.42*sheen;
         depth=.39;
     }else if(surface_type==7){
-        glow=vec3(4.4,1.957,.35)*(1.+wet_weather);
+        glow=vec3(4.4,1.957,.35)*(.724+wet_weather+2.4*lanterns);
         rough=.15;
         polish=.87;
     }else{

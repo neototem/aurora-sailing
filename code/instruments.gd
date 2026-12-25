@@ -39,7 +39,7 @@ class InstrumentFace extends Control:
 	const EDGE := Color(0.69, 0.82, 0.83, 0.23)
 	const DARK := Color("0b202d")
 	const OCEAN := ["Легкий вітер", "Свіжий вітер", "Шторм"]
-	const LIGHTING := ["Світанок", "День", "Захід сонця"]
+	const LIGHTING := ["Світанок", "День", "Захід сонця", "Місячна ніч"]
 	const CAMERAS := ["Зовнішня", "З носа", "Від штурвала"]
 	const QUALITY := ["Економна", "Збалансована", "Висока"]
 	const ITEMS := ["resume", "weather0", "weather1", "weather2", "light", "camera",

@@ -1,5 +1,7 @@
 shader_type spatial;
+
 render_mode skip_vertex_transform, ambient_light_disabled, specular_disabled, blend_mix, depth_draw_never, cull_disabled, fog_disabled;
+uniform float night=0.;
 
 // Twelve waterline contacts, forward vector & speed, and wind & storm level.
 // Filtering in two dimensions interpolates along the hull and back in time.
@@ -93,7 +95,7 @@ void fragment() {
 		}
 	}
 	ALBEDO=vec3(1.0);
-	EMISSION=tint;
+	EMISSION=tint*mix(vec3(1.),vec3(.097,.157,.263),night);
 	// Fade only larger clusters and mist at opaque hull and water intersections.
 	float contact=1.0;
 	if(particle.y>0.5){

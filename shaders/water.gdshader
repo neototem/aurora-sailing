@@ -26,6 +26,9 @@ uniform vec2 shift_b;
 uniform vec2 shift_c;
 varying vec4 wash;
 uniform vec4 stern[24];
+uniform vec3 lamps[4];
+uniform int trail_length=24;
+varying float veil;
 uniform mat4 reflected_clip;
 varying vec3 wpos;
 varying vec2 grid;
@@ -40,6 +43,12 @@ void vertex(){
  vec2 p=position.xz;
  float dist=distance(p,CAMERA_POSITION_WORLD.xz);
  grid=p;
+ // Soft large-scale variations in sun and sky transmission under clouds.
+ // These periods divide the 1 km floating-origin step.
+ vec2 zenith=(p-to_sun.xz*163.+vec2(2.33,8.65)*clock)*.001;
+ float curtain=textureLod(detail,zenith,4.41).a+
+   .64*textureLod(detail,zenith.yx*2.+vec2(.6,.2),4.18).a;
+ veil=smoothstep(.636,1.02,curtain)*(1.-night);
  vec4 a=textureLod(swells,vec3((p+shift_a)/208.,phase.x),0.);
  vec4 b=textureLod(chop,vec3((p+shift_b)/42.,phase.y),0.);
  vec4 c=textureLod(ripples,vec3((p+shift_c)/7.872,phase.z),0.);
@@ -82,7 +91,7 @@ void vertex(){
   }
  } else if(length(r)<119.){
   vec2 prev=origin-heading*7.8;
-  for(int i=0;i<24;i++){
+  for(int i=0;i<trail_length;i++){
    vec2 q=stern[i].xy;
    vec2 e=q-prev;
    vec2 x=position.xz-prev;
@@ -98,6 +107,23 @@ void vertex(){
  breaking=(a.w-.5)*.973+(b.w-.5)*.88+(c.w-.5)*.38;
  wpos=position;
  VERTEX=position-MODEL_MATRIX[3].xyz;
+}
+vec3 lamp_glints(vec3 position,vec3 normal,vec3 eye){
+ vec3 gold=vec3(1.,.413,.103);
+ vec3 shine=vec3(0.);
+ for(int i=0;i<4;i++){
+  vec3 segment=lamps[i]-position;
+  float range_sq=max(1.,dot(segment,segment));
+  vec3 direction=normalize(segment);
+  if(direction.y<0.) continue;
+  vec3 h=normalize(direction+eye);
+  float alignment=clamp(dot(normal,h),0.,1.);
+  float lobe=pow(alignment,78.)+4.1*pow(alignment,332.);
+  vec3 tint=i<2?gold:(i==2?vec3(.92,.056,.014):vec3(.028,.77,.283));
+  float visible_side=i<2?1.:smoothstep(-.12,.52,dot(eye.xz,heading));
+  shine+=tint*lobe*visible_side*(3.16/(2.+range_sq));
+ }
+ return shine;
 }
 void fragment(){
  vec3 eye=CAMERA_POSITION_WORLD-wpos;
@@ -131,9 +157,10 @@ void fragment(){
  float lift=clamp(.42+.224*wpos.y/max(.59,intensity.x)+.66*breaking,.0,1.3);
  float thickness=pow(lift,2.)*(.23+.77*scatter);
  // Wavelength-dependent absorption and light transmitted through crests.
- vec3 trans=vec3(.006,.201,.203)*thickness;
+ vec3 trans=vec3(.005,.157,.187)*thickness;
  ocean+=vec3(.002,.031,.047)*lift+trans*1.244+vec3(.001,.011,.017)*NoL;
  ocean*=mix(vec3(1.),vec3(.63,.667,.763),storm);
+ ocean*=mix(vec3(1.),vec3(.108,.154,.224),night);
  vec3 env=radiance(normalize(vec3(R.x,abs(R.y),R.z)),3.68);
  float shadow=0.;
  vec2 transverse=vec2(-heading.y,heading.x);
@@ -153,10 +180,10 @@ void fragment(){
   env=mix(env,reflection.rgb*.93,shadow);
  }
  float fresnel=.021+.946*pow(1.-NoV,4.89);
- float horizon=smoothstep(2.,160.,dist);
+
  env*=vec3(.647,.798,.935)*mix(.684,1.,abs(R.y));
  vec3 color=mix(ocean,env,fresnel)+vec3(.004,.009,.015)*scatter;
- color*=1.-occlusion;
+ color*=(1.-occlusion)*(1.-.156*veil);
  // Sun glitter with a narrow core and broad lobe.
  vec3 H=normalize(to_sun+eye);
  float NoH=clamp(dot(N,H),.0,1.);
@@ -165,6 +192,7 @@ void fragment(){
  float solar=(.027+.27*pow(1.-max(.01,dot(eye,H)),5.))*distribution;
  solar*=smoothstep(-.11,.067,dot(N,to_sun))*(1.-storm)*(1.-shadow);
  solar+=.133*pow(NoH,56.)*scatter*(1.-storm);
+ solar*=mix(1.,.216,night)*(1.-.481*veil);
  // Foam accumulates where the FFT displacement compresses. Its history
  // persists after the crest breaks and decays independently at each scale.
  vec4 film=texture(detail,p*.063+vec2(-.007,.014)*clock+.032*texB.zy);
@@ -194,23 +222,35 @@ void fragment(){
  bubbles*=1.-smoothstep(93.,422.,dist);
  float foam_bed=smoothstep(.113,.947,turbulence+breakup*.32)*medium;
  vec3 milk=mix(vec3(.021,.271,.269),vec3(.044,.137,.17),storm);
+ milk*=mix(vec3(1.),vec3(.076,.125,.186),night);
  float underwash=wash.w*(.63+.44*film.z+.283*texB.a);
  color=mix(color,milk,clamp(foam_bed*.433+underwash*.374,0.,.864));
  vec3 white=vec3(.498,.621,.707)*(.55+.494*texA.b)+sun_color*NoL*.587;
+ white*=mix(vec3(1.),vec3(.066,.097,.153),night);
+ white*=1.-.124*veil;
  color=mix(color,white*mix(1.,.63,storm),bubbles);
  vec3 mist=mix(vec3(.201,.321,.403),vec3(.156,.211,.255),storm)+sun_color*scatter*.143*(1.-storm);
  float far_haze=1.-exp(-max(.0,dist-35.)*(.00118+storm*.00418));
  // Rain and storm clouds scatter cool illumination close to the water.
- color=mix(color,color*vec3(.794,.811,.81)+vec3(.0095,.015,.022),storm*.734);
+ color=mix(color,color*vec3(.794,.811,.81)+vec3(.0095,.015,.022)*(1.-night*.827),storm*.734);
  if(storm>.001) mist=mix(mist,vec3(.176,.228,.274),storm);
+ // Forward scattering warms distant water under a low sun. Diffuse
+ // cloud cover removes the hard solar shadow during a squall.
+ float late=1.-smoothstep(.18,.49,to_sun.y);
+ mist=mix(mist,vec3(.386,.342,.302)+sun_color*.264*scatter,late*(1.-storm)*.72);
+ mist=mix(mist,vec3(.019,.034,.064),night);
+ color+=squall_flash*storm*vec3(.061,.124,.187)*(.29+fresnel+.49*bubbles);
  shaded=mix(color,mist,far_haze);
  glitter=min(vec3(21.),sun_color*solar*(1.-bubbles)*(1.-far_haze));
+ if(night>.5 && length(r)<28.){
+  glitter+=lamp_glints(wpos,N,eye)*(1.-bubbles*.81)*(1.-smoothstep(18.,28.,length(r)));
+ }
  NORMAL=normalize(mat3(VIEW_MATRIX)*N);
  ALBEDO=vec3(1.);
  ROUGHNESS=.062;
 }
 void light(){
  if(LIGHT_IS_DIRECTIONAL){
-  DIFFUSE_LIGHT+=shaded*mix(.474,1.,ATTENUATION)+glitter*ATTENUATION;
+  DIFFUSE_LIGHT+=shaded*mix(mix(.543,.944,storm),1.,ATTENUATION)+glitter*mix(ATTENUATION,1.,night*.769);
  }
 }

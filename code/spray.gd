@@ -192,3 +192,8 @@ func translate_domain(shift:Vector2) -> void:
 			var k:=j*ROW_FLOATS+i*4
 			_history[k]-=shift.x
 			_history[k+2]-=shift.y
+
+
+func set_night(dark: bool) -> void:
+	_mist.set_shader_parameter("night", float(dark))
+	_rain.set_shader_parameter("night", float(dark))

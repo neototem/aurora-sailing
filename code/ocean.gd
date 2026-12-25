@@ -237,3 +237,12 @@ func skin_height(p:Vector2,plank:Vector3,speed:float)->float:
  var vessel=smoothstep(-.21,1.36,aft)*(1.-smoothstep(10.,23.,aft))
  var rise=.39*exp(-edge*edge*.771)*vessel
  return sample_layer(q,0).y+sample_layer(q,1).y+rise*speed+roll_height(p)
+
+# Two gilded stern lamps and screened red/green position lights. Their
+# glints on the water follow the pitch and heel of the hull.
+func lamp_positions(pose:Transform3D):
+ var points:=PackedVector3Array()
+ for v in [Vector3(-1.56,3.875,9.843),Vector3(1.56,3.875,9.843),
+  Vector3(-3.015,2.814,.578),Vector3(3.015,2.814,.578)]:
+  points.push_back(pose*v)
+ mat.set_shader_parameter("lamps",points)

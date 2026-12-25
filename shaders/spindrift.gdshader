@@ -1,5 +1,7 @@
 shader_type spatial;
+
 render_mode skip_vertex_transform, unshaded, cull_disabled, blend_mix, depth_draw_never, fog_disabled;
+uniform float night=0.;
 
 #include "res://shaders/swell.gdshaderinc"
 
@@ -128,6 +130,6 @@ void fragment(){
 	float depth=textureLod(opaque,SCREEN_UV,0.).r;
 	vec4 bg=INV_PROJECTION_MATRIX*vec4(SCREEN_UV*2.-1.,depth,1.);
 	float edge=smoothstep(0.,plume.w,VERTEX.z-bg.z/max(bg.w,.000001));
-	ALBEDO=light_tint;
+	ALBEDO=light_tint*mix(vec3(1.),vec3(.094,.16,.239),night);
 	ALPHA=shape*plume.z*edge;
 }

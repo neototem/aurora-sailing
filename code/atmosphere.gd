@@ -4,13 +4,14 @@ const WeatherSky=preload("res://shaders/sky.gdshader")
 const SKY_PATHS=[
  "res://art/kloppenheim_06_puresky.hdr",
  "res://art/kloofendal_48d_partly_cloudy_puresky.hdr",
- "res://art/industrial_sunset_puresky.hdr"]
-const SOURCE_AZIMUTH=[.702563,.596719,.635068]
-const WARMTH=[Vector3(1.0,.746,.482), Vector3(1.0,.946,.849), Vector3(1.0,.61,.289)]
-const SOLAR_ANGLE=[.103,.836,.087]
-const HEIGHT=[.08130,.836,.07056]
-const AZIMUTH=[.383,-.37,.357]
-const SKY_ENERGY=[.245,.828,.252]
+ "res://art/industrial_sunset_puresky.hdr",
+ "res://art/kloppenheim_06_puresky.hdr"]
+const SOURCE_AZIMUTH=[.702563,.596719,.635068,.702563]
+const WARMTH=[Vector3(1.0,.746,.482), Vector3(1.0,.946,.849), Vector3(1.0,.61,.289), Vector3(.52,.711,1.)]
+const SOLAR_ANGLE=[.103,.836,.087,.185]
+const HEIGHT=[.08130,.836,.07056,.185]
+const AZIMUTH=[.383,-.37,.357,.425]
+const SKY_ENERGY=[.245,.828,.252,.176]
 const CLOUDS=preload("res://art/squall.hdr")
 var last_flash=-1.
 var env=Environment.new()
@@ -20,7 +21,9 @@ var sea_mat:ShaderMaterial
 var data:Texture2D
 var time_id=-1
 var previous_weather=-1.
-var current_storm=0.
+var last_sky_update := -1.
+var night_mode := false
+var catalog:Texture2D
 var world=WorldEnvironment.new()
 var skybox=Sky.new()
 var direction=Vector3.UP
@@ -28,6 +31,7 @@ var fill=DirectionalLight3D.new()
 func _ready():
  skybox.sky_material=sky_material
  sky_material.shader=WeatherSky
+ sky_material.set_shader_parameter("lunar_atlas",preload("res://art/lroc_color_poles_1k.jpg"))
  skybox.radiance_size=Sky.RADIANCE_SIZE_256
  skybox.process_mode=Sky.PROCESS_MODE_INCREMENTAL
  env.sky=skybox
@@ -85,6 +89,11 @@ func setup(id:int,weather:float,water:ShaderMaterial):
  sea_mat=water
  if time_id!=id:
   time_id=id
+  night_mode=id==3
+  if night_mode and catalog==null:
+   catalog=load("res://art/starmap_2020_4k.exr")
+   sky_material.set_shader_parameter("stars",catalog)
+  last_flash=-1.
   data=load(SKY_PATHS[id])
   var az:float=AZIMUTH[id]
   var e:float=SOLAR_ANGLE[id]
@@ -96,6 +105,7 @@ func setup(id:int,weather:float,water:ShaderMaterial):
    mat.set_shader_parameter("panorama",data)
    mat.set_shader_parameter("squall_clouds",CLOUDS)
    mat.set_shader_parameter("evening",float(id==2))
+   mat.set_shader_parameter("night",float(night_mode))
    mat.set_shader_parameter("rotation_y",SOURCE_AZIMUTH[id]-az)
    mat.set_shader_parameter("elevation_bias",e-HEIGHT[id])
    mat.set_shader_parameter("to_sun",direction)
@@ -106,10 +116,13 @@ func setup(id:int,weather:float,water:ShaderMaterial):
   previous_weather=weather
   sky_material.set_shader_parameter("storm",weather)
   sea_mat.set_shader_parameter("storm",weather)
-  sun.light_energy=lerpf([2.847,3.106,2.394][id],.326,weather)
-  sun.light_color=Color.from_string(["ffe0b1","fff7e7","ffcf98"][id],Color.WHITE).lerp(Color("b5d2f2"),weather)
-  env.ambient_light_energy=lerpf(.735,.843,weather)
-  env.tonemap_exposure=lerpf([1.04,.966,1.02][id],1.2,weather)
+  sun.light_energy=lerpf([2.847,3.106,2.394,.291][id],.079 if night_mode else .326,weather)
+  sun.light_color=Color.from_string(["ffe0b1","fff7e7","ffcf98","adcfff"][id],Color.WHITE).lerp(Color("b5d2f2"),weather)
+  env.ambient_light_energy=lerpf(.48,.389,weather) if night_mode else lerpf(.735,.843,weather)
+  env.ambient_light_sky_contribution=.973 if night_mode else .88
+  env.glow_intensity=.398 if night_mode else .292
+  env.adjustment_saturation=1.014 if night_mode else 1.065
+  env.tonemap_exposure=lerpf([1.04,.966,1.02,1.24][id],1.47 if night_mode else 1.2,weather)
 func quality(level:int):
  env.ssao_enabled=level>=1
  env.glow_enabled=level>=1
@@ -119,11 +132,15 @@ func quality(level:int):
 
 func storm_light(t:float,cover:float,flash:float,az:float):
  var lightning=flash*cover
+ if absf(t-last_sky_update)>.095:
+  last_sky_update=t
+  for mat in [sky_material,sea_mat]:
+   mat.set_shader_parameter("sky_clock",t)
  if cover>.001:
   for mat in [sky_material,sea_mat]:
    mat.set_shader_parameter("squall_time",t)
    mat.set_shader_parameter("squall_flash",lightning)
    mat.set_shader_parameter("squall_azimuth",az)
  if last_flash!=lightning:
-  fill.light_energy=.267+lightning*2.73
+  fill.light_energy=(.037 if night_mode else .267)+lightning*2.73
   last_flash=lightning

@@ -1,5 +1,7 @@
 shader_type spatial;
+
 render_mode skip_vertex_transform, unshaded, blend_mix, depth_draw_never, cull_disabled, fog_disabled;
+uniform float night=0.;
 
 uniform float clock;
 uniform float storm;
@@ -38,6 +40,6 @@ void vertex() {
 void fragment() {
 	float fade = 1.0-smoothstep(0.0,1.0,abs(UV.x*2.0-1.0));
 	float length_fade=smoothstep(0.,0.29,UV.y)*(1.-smoothstep(0.78,1.0,UV.y));
-	ALBEDO=vec3(.61,.74,.88);
+	ALBEDO=vec3(.61,.74,.88)*mix(1.,.417,night);
 	ALPHA=fade*length_fade*strength;
 }
