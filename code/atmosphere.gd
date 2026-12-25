@@ -4,17 +4,21 @@ const WeatherSky=preload("res://shaders/sky.gdshader")
 const SKY_PATHS=[
  "res://art/kloppenheim_06_puresky.hdr",
  "res://art/kloofendal_48d_partly_cloudy_puresky.hdr",
- "res://art/industrial_sunset_puresky.hdr"]
-const SOURCE_AZIMUTH=[.702563,.596719,.635068]
-const WARMTH=[Vector3(1.0,.746,.482), Vector3(1.0,.946,.849), Vector3(1.0,.61,.289)]
-const SOLAR_ANGLE=[.103,.836,.087]
-const HEIGHT=[.08130,.836,.07056]
-const AZIMUTH=[.383,-.37,.357]
-const SKY_ENERGY=[.485,1.62,.541]
+ "res://art/industrial_sunset_puresky.hdr",
+ "res://art/kloppenheim_06_puresky.hdr"]
+const SOURCE_AZIMUTH=[.702563,.596719,.635068,.702563]
+const WARMTH=[Vector3(1.0,.746,.482), Vector3(1.0,.946,.849), Vector3(1.0,.61,.289), Vector3(.52,.711,1.)]
+const SOLAR_ANGLE=[.103,.836,.087,.185]
+const HEIGHT=[.08130,.836,.07056,.185]
+const AZIMUTH=[.383,-.37,.357,.425]
+const SKY_ENERGY=[.485,1.62,.541,.176]
 # More suspended spray under a low sun; the storm widens the horizon band.
-const SEA_HAZE=[.36,.12,.48]
+const SEA_HAZE=[.36,.12,.48,.15]
 const CLOUDS=preload("res://art/squall.hdr")
 var last_squall_frame=-1
+var last_sky_frame=-1
+var night_mode:=false
+var catalog:Texture2D
 var last_flash=-1.
 var last_squall_azimuth=0.
 const SEA_BOUNCE_AIM = Vector3(-.401,.318,-.21)
@@ -35,6 +39,7 @@ var fill=DirectionalLight3D.new()
 func _ready():
  skybox.sky_material=sky_material
  sky_material.shader=WeatherSky
+ sky_material.set_shader_parameter("lunar_atlas",preload("res://art/lroc_color_poles_1k.jpg"))
  skybox.radiance_size=Sky.RADIANCE_SIZE_256
  skybox.process_mode=Sky.PROCESS_MODE_INCREMENTAL
  env.sky=skybox
@@ -91,6 +96,17 @@ func setup(id:int,weather:float,water:ShaderMaterial):
  sea_mat=water
  if time_id!=id:
   time_id=id
+  night_mode=id==3
+  if night_mode and catalog==null:
+   catalog=load("res://art/starmap_2020_4k.exr")
+   sky_material.set_shader_parameter("stars",catalog)
+  # Night uses its own softly illuminated atmosphere and natural moon colour.
+  # Never leave the daylight grading active after switching into night.
+  env.glow_intensity=.398 if night_mode else .19
+  env.glow_bloom=.022 if night_mode else 0.
+  env.glow_hdr_threshold=1.38 if night_mode else 2.15
+  env.adjustment_saturation=1.014 if night_mode else 1.025
+  env.ambient_light_sky_contribution=.973 if night_mode else .88
   data=load(SKY_PATHS[id])
   var az:float=AZIMUTH[id]
   var e:float=SOLAR_ANGLE[id]
@@ -102,6 +118,7 @@ func setup(id:int,weather:float,water:ShaderMaterial):
    mat.set_shader_parameter("panorama",data)
    mat.set_shader_parameter("squall_clouds",CLOUDS)
    mat.set_shader_parameter("evening",float(id==2))
+   mat.set_shader_parameter("night",float(night_mode))
    mat.set_shader_parameter("rotation_y",SOURCE_AZIMUTH[id]-az)
    mat.set_shader_parameter("elevation_bias",e-HEIGHT[id])
    mat.set_shader_parameter("to_sun",direction)
@@ -114,11 +131,14 @@ func setup(id:int,weather:float,water:ShaderMaterial):
   sky_material.set_shader_parameter("storm",weather)
   sea_mat.set_shader_parameter("storm",weather)
   var clear_sun:=1.-smoothstep(.05,.97,weather)
-  sun.light_energy=lerpf(.24,[2.847,3.106,2.394][id],clear_sun)
-  sun.light_color=Color.from_string(["ffe0b1","fff7e7","ffcf98"][id],Color.WHITE).lerp(Color("b5d2f2"),weather)
-  env.ambient_light_energy=lerpf(.645,.81,weather)
-  fill.light_energy=lerpf(.29,.12,weather)+maxf(0.,last_flash)*2.73
-  env.tonemap_exposure=lerpf([.98,.93,1.0][id],1.07,weather)
+  sun.light_energy=lerpf(.079 if night_mode else .24,[2.847,3.106,2.394,.291][id],clear_sun)
+  sun.light_color=Color.from_string(["ffe0b1","fff7e7","ffcf98","adcfff"][id],Color.WHITE).lerp(Color("b5d2f2"),weather)
+  env.ambient_light_energy=lerpf(.48,.389,weather) if night_mode else lerpf(.645,.81,weather)
+  fill.light_energy=bounce_energy(weather)+maxf(0.,last_flash)*2.73
+  env.tonemap_exposure=lerpf([.98,.93,1.0,1.24][id],1.47 if night_mode else 1.07,weather)
+func bounce_energy(coverage:float) -> float:
+ return lerpf(.037,.018,coverage) if night_mode else lerpf(.29,.12,coverage)
+
 func quality(level:int):
  env.ssao_enabled=level>=1
  env.glow_enabled=level>=1
@@ -135,6 +155,13 @@ func storm_light(t:float,cover:float,flash:float,az:float):
   return
  var coverage=clampf(cover,0.,1.)
  var lightning=maxf(0.,flash)*coverage if coverage>.001 else 0.
+ # The real star chart and drifting clear cloud panorama share the clock.
+ # At complete squall the hidden clear sky need not invalidate the sky probe.
+ var sky_frame=int(floor(t*10.))
+ if coverage<.999 and sky_frame!=last_sky_frame:
+  last_sky_frame=sky_frame
+  for mat in [sky_material,sea_mat]:
+   mat.set_shader_parameter("sky_clock",float(sky_frame)/10.)
  var cloud_frame=int(floor(t*20.))
  var cloud_tick=coverage>.001 and cloud_frame!=last_squall_frame
  var flash_changed=not is_equal_approx(last_flash,lightning)
@@ -161,4 +188,4 @@ func storm_light(t:float,cover:float,flash:float,az:float):
   last_flash=lightning
   last_squall_azimuth=az
  # Preserve Kraken's weather-adaptive sea bounce; lightning adds to it.
- fill.light_energy=lerpf(.29,.12,coverage)+lightning*2.73
+ fill.light_energy=bounce_energy(coverage)+lightning*2.73

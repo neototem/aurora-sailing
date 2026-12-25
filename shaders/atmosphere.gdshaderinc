@@ -10,6 +10,8 @@ uniform float storm = 0.0;
 uniform float elevation_bias = 0.0;
 uniform float haze = 0.0;
 uniform float evening = 0.0;
+uniform float night = 0.0;
+uniform float sky_clock = 0.0;
 #include "res://shaders/squall.gdshaderinc"
 
 const vec3 SKY_LUMA = vec3(0.2126, 0.7152, 0.0722);
@@ -23,16 +25,76 @@ vec3 sky_highlight_shoulder(vec3 color) {
 	return color * (mapped / max(luminance, 0.00001));
 }
 
+float night_clouds(vec3 d,float lod){
+ float y=clamp(d.y,.0,.99998);
+ float az=atan(d.x,.00001-d.z);
+ vec2 uv=vec2(.5+.159155*az+sky_clock*.00041,.5-.31831*asin(y));
+ float v=textureLod(squall_clouds,uv,lod).g;
+ float density=smoothstep(-.096,.15,(.314+y*(.302+.094*y))-v);
+ return density*mix(.96,.62,smoothstep(.014,.5,y));
+}
+vec3 moonlit_air(vec3 d,float lod){
+ float h=max(0.,d.y);
+ float r=length(to_sun-d);
+ float cloud=night_clouds(d,lod);
+ vec3 layer=mix(vec3(.035,.062,.104),vec3(.0028,.008,.023),1.-exp(-h*6.2));
+ float halo=.0048/(.0064+r*r)+.36*exp(-r*4.);
+ layer+=vec3(.074,.129,.221)*halo;
+ layer=mix(layer,vec3(.006,.013,.027)+vec3(.034,.067,.115)*halo,cloud*.67);
+ return layer;
+}
+
+// One front arrives at the horizon before enveloping the zenith.
+float front_coverage(vec3 d) {
+	float s = clamp(storm, 0.0, 1.0);
+	float front = dot(d.xz, vec2(-0.7660, -0.6428));
+	float onset = 0.80 * (1.0 - max(d.y, 0.0)) * front - 0.12 * d.y;
+	return smoothstep(0.0, 1.0, s + s * (1.0 - s) * onset);
+}
+vec3 blend_bank(vec3 clear_air, vec3 bank, vec3 d, vec3 storm_air) {
+	float s = clamp(storm,0.0,1.0);
+	float cloud_cover = front_coverage(d);
+	float core = 1.0 - smoothstep(.052,.28,dot(bank,SKY_LUMA));
+	float weight = clamp(cloud_cover + .58*s*(1.0-s)*(core-.37), 0.0, 1.0);
+	vec3 amplitude = mix(sqrt(max(clear_air,vec3(0.0))),sqrt(max(storm_air,vec3(0.0))),weight);
+	return amplitude*amplitude;
+}
+
+// Main's advected panorama and seamless cycle are shared by sky and water.
+// The drift dies off near the sun so the bright HDR core remains registered
+// to the directional light. Mip-filter the very shallow horizon sample.
+vec3 moving_sky(vec3 d, float lod, float offset) {
+	vec3 ray=normalize(d+vec3(.257,0.,.966)*max(d.y,0.)*offset);
+	float az=atan(ray.x,.000001-ray.z);
+	float elev=asin(clamp(ray.y,-.99998,.99998));
+	float v=max(.028,elev-elevation_bias);
+	vec2 uv=vec2(.5+(az+rotation_y)*.159155,.5-v*.31831);
+	return textureLod(panorama,uv,lod+(1.-smoothstep(.009,.057,elev))*1.8).rgb;
+}
+
 vec3 radiance(vec3 d, float lod) {
+	if (night > .5) {
+		// Moonlit cloud absorption uses the same directional squall geometry.
+		// The dark sky remains dark in overcast; flashes still scatter visibly.
+		if (storm <= .0001) { return moonlit_air(d,lod); }
+		vec3 bank = squall_radiance(d,lod);
+		vec3 dark_bank = bank*vec3(.673,.849,1.04)*(.126+.79*squall_flash);
+		if (storm >= 1.0) { return dark_bank; }
+		return blend_bank(moonlit_air(d,lod),bank,d,dark_bank);
+	}
 	// The uniform endpoint needs neither the clear panorama nor a transition.
 	if (storm >= 1.0) {
 		return squall_radiance(d, lod);
 	}
-	float azimuth = atan(d.x, -d.z);
-	float elevation = asin(clamp(d.y, -1.0, 1.0));
-	vec2 uv = vec2(0.5 + (azimuth + rotation_y) / 6.2831853,
-			0.5 - max(0.028, elevation - elevation_bias) / 3.1415926);
-	vec3 sky = max(textureLod(panorama, uv, lod).rgb * power_sky, vec3(0.0));
+	float elevation = asin(clamp(d.y,-1.0,1.0));
+	float cycle=fract(sky_clock*.00282+.5);
+	float drift=.40*smoothstep(.058,.384,distance(d,to_sun));
+	vec3 raw=moving_sky(d,lod,drift*(cycle-.5));
+	float blend=smoothstep(.234,.49,abs(cycle-.5));
+	if (blend>0.0) {
+		raw=mix(raw,moving_sky(d,lod,drift*(fract(cycle+.5)-.5)),blend);
+	}
+	vec3 sky=max(raw*power_sky,vec3(0.0));
 	// Late daylight retains the warm low-angle / cooler upper-air grade of
 	// the authored sunset, before the highlight shoulder preserves cloud detail.
 	float low_sun = 1.0 - smoothstep(0.13, 0.64, to_sun.y);
@@ -41,14 +103,6 @@ vec3 radiance(vec3 d, float lod) {
 	vec3 upper_air = mix(vec3(0.975, 1.0, 1.025), vec3(1.035, 0.94, 1.04), evening);
 	sky *= mix(upper_air, low_air, clamp(aureole, 0.0, 1.0));
 	sky = sky_highlight_shoulder(sky);
-
-	// A bank arrives across the horizon before it envelops the zenith.
-	// Azimuth is evaluated as a dot product so there is no panorama seam.
-	// The endpoint weighting is zero at both presets (no residual weather).
-	float s = clamp(storm, 0.0, 1.0);
-	float front = dot(d.xz, vec2(-0.7660, -0.6428));
-	float onset = 0.80 * (1.0 - max(d.y, 0.0)) * front - 0.12 * d.y;
-	float cloud_cover = smoothstep(0.0, 1.0, s + s * (1.0 - s) * onset);
 
 	// Match the sea's distant airlight at the geometric horizon. Above it,
 	// the longer slant path near the horizon veils the panorama first.
@@ -64,15 +118,9 @@ vec3 radiance(vec3 d, float lod) {
 	vec3 clear_sky = mix(sky, horizon, airlight);
 	// The authored moving, HDR-sourced squall already includes horizon mist.
 	// Do not replace a storm's texture with a flat procedural overcast.
-	if (cloud_cover > 0.0001) {
-		vec3 bank = squall_radiance(d, lod);
-		// Deep cloud cores close over the luminous clear background before
-		// the thin gaps. Blend in amplitude space so an HDR sunset does not
-		// shine through the whole bank like a cross-faded second photograph.
-		float core = 1.0 - smoothstep(.052,.28,dot(bank,SKY_LUMA));
-		float weight = clamp(cloud_cover + .58*s*(1.0-s)*(core-.37), 0.0, 1.0);
-		vec3 amplitude = mix(sqrt(max(clear_sky,vec3(0.0))),sqrt(max(bank,vec3(0.0))),weight);
-		return amplitude*amplitude;
+	if (storm > 0.0001) {
+		vec3 bank = squall_radiance(d,lod);
+		return blend_bank(clear_sky,bank,d,bank);
 	}
 	return clear_sky;
 }
