@@ -151,6 +151,8 @@ func action(cmd:String) -> void:
 
 func _input(event:InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
+		# Leave system shortcuts (e.g. Command-Q/H/M) to the OS.
+		if event.meta_pressed:return
 		var k:int=event.physical_keycode if event.physical_keycode else event.keycode
 		if k==KEY_ESCAPE: action("pause")
 		elif k==KEY_F11: action("fullscreen")
@@ -165,7 +167,7 @@ func _input(event:InputEvent) -> void:
 				KEY_1,KEY_KP_1: action("weather0")
 				KEY_2,KEY_KP_2: action("weather1")
 				KEY_3,KEY_KP_3: action("weather2")
-	elif not paused and event is InputEventMouse:
+	elif not paused and (event is InputEventMouse or event is InputEventMagnifyGesture):
 		camera.mouse(event)
 
 func drive(dt:float,turn:float,sheet:float) -> void:

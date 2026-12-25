@@ -40,7 +40,11 @@ func choose(mode: int) -> void:
 	snap = true
 
 func mouse(e: InputEvent) -> void:
-	if e is InputEventMouseButton:
+	if e is InputEventMagnifyGesture:
+		# Godot reports a multiplicative pinch factor, not wheel steps.
+		if e.factor>0.0 and is_finite(e.factor):
+			dolly(-log(e.factor)/0.109)
+	elif e is InputEventMouseButton:
 		if e.button_index == MOUSE_BUTTON_LEFT or e.button_index == MOUSE_BUTTON_RIGHT:
 			dragging = e.pressed
 		if e.pressed and e.button_index == MOUSE_BUTTON_MIDDLE and view != 0:

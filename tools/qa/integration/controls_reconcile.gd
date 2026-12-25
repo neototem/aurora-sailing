@@ -22,6 +22,25 @@ func _run():
 	var game=load("res://main.tscn").instantiate()
 	root.add_child(game);game.set_process(false)
 	var ui=game.ui._face
+	var initial_quality:int=game.quality
+	var command_q:=InputEventKey.new()
+	command_q.physical_keycode=KEY_Q
+	command_q.pressed=true
+	command_q.meta_pressed=true
+	game._input(command_q)
+	check(game.quality==initial_quality,"OS shortcut changed game quality")
+	var pinch:=InputEventMagnifyGesture.new()
+	pinch.factor=1.25
+	game._input(pinch)
+	check(is_equal_approx(game.camera.zoom,.8),"Trackpad pinch magnification failed")
+	pinch.factor=.8
+	game._input(pinch)
+	check(is_equal_approx(game.camera.zoom,1.),"Inverse trackpad pinch failed")
+	if OS.get_cmdline_user_args().has("--analytic-wake") or RenderingServer.get_rendering_device()==null:
+		for tier in [2,1,0,2]:
+			game.wake.simulate(4.,Vector2.ZERO,Vector2.UP,5.,.2,.1,tier)
+			check(not game.wake.prepared and not game.wake.active and game.wake.views.is_empty(),"Compute wake unexpectedly active")
+			check(game.water.mat.get_shader_parameter("wake_on")==false,"Analytic material wake disabled")
 	# Every light setting continues to cycle when paused and when underway.
 	for i in 4: game.action("light")
 	check(game.light_mode==0,"Night cycle failed")
