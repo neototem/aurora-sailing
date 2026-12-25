@@ -1,6 +1,7 @@
 shader_type spatial;
 render_mode cull_disabled, fog_disabled, ambient_light_disabled, specular_disabled;
 #include "res://shaders/atmosphere.gdshaderinc"
+#include "res://shaders/swell.gdshaderinc"
 
 uniform sampler3D swells : filter_linear, repeat_enable;
 uniform sampler3D chop : filter_linear, repeat_enable;
@@ -14,21 +15,27 @@ uniform bool use_mirror=true;
 uniform vec3 phase;
 uniform vec3 intensity;
 uniform float clock;
-uniform vec4 cross_k;      // Wave vectors in world XZ (radians/metre).
-uniform vec4 cross_state;  // XY wrapped phases, ZW amplitudes in metres.
 uniform float boat_speed;
 uniform vec2 heading;
 uniform vec2 origin;
-uniform vec2 stretch;
+uniform sampler2D wake_field : filter_linear, repeat_disable;
+uniform bool wake_on=false;
+uniform vec2 wake_anchor;
+uniform vec2 shift_a;
+uniform vec2 shift_b;
+uniform vec2 shift_c;
+uniform vec2 detail_origin;
+varying vec4 wash;
 uniform vec4 stern[24];
-uniform vec3 eye_mirror;
+uniform vec3 lamps[4];
+uniform int trail_length=24;
+varying float veil;
 uniform mat4 reflected_clip;
-uniform float windward;
 varying vec3 wpos;
 varying vec2 grid;
-varying vec3 froth;
 varying vec2 wave_slope;
-varying vec3 wake_coords; // Signed lateral metres, time of deposition, normalized age.
+varying vec3 wake_coords; // Signed lateral metres, deposition time, normalized age.
+varying vec3 froth;
 varying float breaking;
 varying vec3 shaded;
 varying vec3 glitter;
@@ -45,9 +52,15 @@ void vertex(){
  vec2 p=position.xz;
  float dist=distance(p,CAMERA_POSITION_WORLD.xz);
  grid=p;
- vec4 a=textureLod(swells,vec3(p/208.,phase.x),0.);
- vec4 b=textureLod(chop,vec3(p/42.,phase.y),0.);
- vec4 c=textureLod(ripples,vec3(p/7.872,phase.z),0.);
+ // Soft large-scale variations in sun and sky transmission under clouds.
+ // These periods divide the 1 km floating-origin step.
+ vec2 zenith=(p-to_sun.xz*163.+vec2(2.33,8.65)*clock)*.001;
+ float curtain=textureLod(detail,zenith,4.41).a+
+   .64*textureLod(detail,zenith.yx*2.+vec2(.6,.2),4.18).a;
+ veil=smoothstep(.636,1.02,curtain)*(1.-night);
+ vec4 a=textureLod(swells,vec3((p+shift_a)/208.,phase.x),0.);
+ vec4 b=textureLod(chop,vec3((p+shift_b)/42.,phase.y),0.);
+ vec4 c=textureLod(ripples,vec3((p+shift_c)/7.872,phase.z),0.);
  vec3 offset=((a.rgb-.5)*6.48*intensity.x+(b.rgb-.5)*1.736*intensity.y*(1.-smoothstep(120.,350.,dist))
  +(c.rgb-.5)*.318*intensity.z*(1.-smoothstep(26.,81.,dist)));
  offset.xz*=vec2(.828,.754)/max(1.,intensity.x*.694);
@@ -66,17 +79,16 @@ void vertex(){
  float kelvin=beam-aft*.33;
  float arm=exp(-.127*kelvin*kelvin)*smoothstep(.5,9.,aft)*(1.-smoothstep(14.,58.,aft));
  float interference=arm*(.16*cos(kelvin*2.3)-.061*cos(aft*.87+kelvin*1.42));
- offset.y+=(pressure+interference)*speed;
+ float analytic_weight=wake_on?.659:1.;
+ offset.y+=(pressure+interference)*speed*analytic_weight;
  offset.xz*=.47+.53*smoothstep(2.,7.,beam+max(0.,abs(longitudinal)-9.));
  position+=offset;
- // Superimpose independent, long-period swell on the finite FFT tiles.
- // The CPU evaluates the same two phases at the final world XZ.
- vec2 cross_phase=vec2(dot(position.xz,cross_k.xy),dot(position.xz,cross_k.zw))+cross_state.xy;
- position.y+=dot(sin(cross_phase),cross_state.zw);
- vec2 derivative=cos(cross_phase)*cross_state.zw;
- wave_slope=cross_k.xy*derivative.x+cross_k.zw*derivative.y;
+ vec3 swell=swell_at(position.xz);
+ position.y+=swell.x;
+ wave_slope=swell.yz;
  float trail=0.;
  wake_coords=vec3(0.,0.,1.);
+ wash=vec4(0.);
  if(dot(r,r)<14161.){
   if(aft>-.21 && aft<58. && beam<28.){
    float dv=smooth_derivative(-.21,1.36,aft)*(1.-smoothstep(10.,23.,aft))
@@ -90,15 +102,30 @@ void vertex(){
    float dbeam=dp+dk;
    float daft=.39*exp(-edge*edge*.771)*dv-dp*.318*step(0.,.318*aft+.33)*(1.-step(3.61,.318*aft+.33))
               -.33*dk+da*front*oscill+arm*.05307*sin(aft*.87+kelvin*1.42);
-   wave_slope+=speed*(across*sign(sideways)*dbeam-heading*daft);
+   wave_slope+=speed*analytic_weight*(across*sign(sideways)*dbeam-heading*daft);
   }
+ }
+ if(wake_on) {
+  // Compute waves stay in world space after each change of course. Use the
+  // displaced coordinates to keep the cusp flush with the hull waterline.
+  vec2 st=(position.xz-wake_anchor)/128.+.5;
+  if(max(abs(st.x-.5),abs(st.y-.5))<.5) {
+   vec2 sx=vec2(.001953125,0.);
+   vec2 sy=sx.yx;
+   vec4 field=textureLod(wake_field,st,0.);
+   float wx=textureLod(wake_field,st+sx,0.).x-textureLod(wake_field,st-sx,0.).x;
+   float wz=textureLod(wake_field,st+sy,0.).x-textureLod(wake_field,st-sy,0.).x;
+   position.y+=field.r*.84;
+   wash=vec4(vec2(wx,wz)*1.68,field.ba); // .84 m / (.25 m * 2)
+  }
+ } else if(dot(r,r)<14161.){
   // The nearest deposited segment supplies both width and material coordinates.
   // Interpolate age *along* it: whitening no longer jumps every station or
   // slews around old water when today's heading changes.
   vec4 prev=vec4(stern[0].xy+heading*.7,0.,stern[0].w);
   float best=150.;
   vec4 hit=vec4(0.);
-  for(int i=0;i<24;i++){
+  for(int i=0;i<min(24,trail_length);i++){
    vec4 q=stern[i];
    vec2 e=q.xy-prev.xy;
    float e2=dot(e,e);
@@ -126,17 +153,35 @@ void vertex(){
  wpos=position;
  VERTEX=position-MODEL_MATRIX[3].xyz;
 }
+vec3 lamp_glints(vec3 position,vec3 normal,vec3 eye){
+ vec3 gold=vec3(1.,.413,.103);
+ vec3 shine=vec3(0.);
+ for(int i=0;i<4;i++){
+  vec3 segment=lamps[i]-position;
+  float range_sq=max(1.,dot(segment,segment));
+  vec3 direction=normalize(segment);
+  if(direction.y<0.) continue;
+  vec3 h=normalize(direction+eye);
+  float alignment=clamp(dot(normal,h),0.,1.);
+  float lobe=pow(alignment,78.)+4.1*pow(alignment,332.);
+  vec3 tint=i<2?gold:(i==2?vec3(.92,.056,.014):vec3(.028,.77,.283));
+  float visible_side=i<2?1.:smoothstep(-.12,.52,dot(eye.xz,heading));
+  shine+=tint*lobe*visible_side*(3.16/(2.+range_sq));
+ }
+ return shine;
+}
 void fragment(){
  vec3 eye=CAMERA_POSITION_WORLD-wpos;
  float dist=length(eye);
  eye=normalize(eye);
  vec2 p=grid;
- vec4 A=texture(normals_a,vec3(p/208.,phase.x));
- vec4 B=texture(normals_b,vec3(p/42.,phase.y));
- vec4 C=texture(normals_c,vec3(p/7.872,phase.z));
+ vec4 A=texture(normals_a,vec3((p+shift_a)/208.,phase.x));
+ vec4 B=texture(normals_b,vec3((p+shift_b)/42.,phase.y));
+ vec4 C=texture(normals_c,vec3((p+shift_c)/7.872,phase.z));
  float medium=1.-smoothstep(95.,410.,dist);
  float nearfield=1.-smoothstep(25.,152.,dist);
  float small=1.-smoothstep(13.,91.,dist);
+ vec2 world_detail=p+detail_origin;
  // The animated 3D normal fields have no mip chain. Remove unresolved
  // slope bands by world-space pixel footprint BEFORE the glint BRDF.
  float footprint=max(length(dFdx(p)),length(dFdy(p)));
@@ -147,15 +192,15 @@ void fragment(){
  slopes+=(B.xy-.5)*intensity.y*.727*medium*band_b;
  // A slender sailing hull leaves partially damped capillary waves, not an
  // engine plume. Do not damp either wind swell or the bow pressure normal.
- float slick=1.-.34*clamp(froth.x,0.,1.);
+ float slick=1.-.34*clamp(max(froth.x,wash.w*.76),0.,1.);
  slopes+=(C.xy-.5)*intensity.z*.53*nearfield*band_c*slick;
- vec4 texA=texture(detail,p*.251+vec2(.021,.069)*clock);
- vec4 texB=texture(detail,p.yx*.427+vec2(.088,-.013)*clock);
+ vec4 texA=texture(detail,world_detail*.251+vec2(.021,.069)*clock);
+ vec4 texB=texture(detail,world_detail.yx*.427+vec2(.088,-.013)*clock);
  float wind_noise=(.63+texA.w*.49)*(.39+intensity.z*.61);
  slopes+=(texA.xy-.5+(texB.yx-.5)*.67)*.186*small*wind_noise*slick;
  // Preserve normals on the rare, very steep crest.
  float slope_scale=1.303-clamp(breaking,-.185,.319)*1.26;
- slopes+=wave_slope*slope_scale;
+ slopes+=(wave_slope+wash.xy)*slope_scale;
  vec3 N=normalize(vec3(-slopes.x,slope_scale,-slopes.y));
  N=normalize(mix(N,vec3(0.,1.,0.),.88*smoothstep(145.,1800.,dist)));
  vec3 R=reflect(-eye,N);
@@ -165,14 +210,13 @@ void fragment(){
  float scatter=pow(forward_light,6.);
  vec3 ocean=vec3(.0017,.029,.052);
  float lift=clamp(.42+.224*wpos.y/max(.59,intensity.x)+.66*breaking,.0,1.3);
- // A breaking lip transmits a directional key, not an equally strong
- // turquoise light through a fully overcast sky.
  float transmitted_key=scatter*(1.-smoothstep(.12,.93,storm));
  float thickness=pow(lift,2.)*(.17+.74*transmitted_key);
  // Wavelength-dependent absorption and light transmitted through crests.
- vec3 trans=vec3(.009,.177,.179)*thickness;
- ocean+=vec3(.002,.031,.047)*lift+trans*1.42+vec3(.001,.011,.017)*NoL;
+ vec3 trans=vec3(.005,.157,.187)*thickness;
+ ocean+=vec3(.002,.031,.047)*lift+trans*1.244+vec3(.001,.011,.017)*NoL;
  ocean*=mix(vec3(1.),vec3(.63,.667,.763),storm);
+ ocean*=mix(vec3(1.),vec3(.108,.154,.224),night);
  vec3 reflected_sky=radiance(normalize(vec3(R.x,abs(R.y),R.z)),3.68);
  // A downward ray meets another water face, not a second inverted sky.
  // Retain broad horizon radiance in shallow troughs before self-occlusion.
@@ -209,9 +253,10 @@ void fragment(){
   env=mix(env,reflection.rgb*.93,shadow);
  }
  float fresnel=.021+.946*pow(1.-NoV,4.89);
+
  env*=vec3(.647,.798,.935)*mix(.684,1.,abs(R.y));
  vec3 color=mix(ocean,env,fresnel)+vec3(.004,.009,.015)*scatter;
- color*=1.-occlusion;
+ color*=(1.-occlusion)*(1.-.156*veil);
  // Sun glitter with a narrow core and broad lobe.
  vec3 H=normalize(to_sun+eye);
  float NoH=clamp(dot(N,H),.0,1.);
@@ -225,13 +270,14 @@ void fragment(){
  float solar=(.027+.27*pow(1.-max(.01,dot(eye,H)),5.))*distribution;
  solar*=smoothstep(-.11,.067,dot(N,to_sun))*(1.-storm)*(1.-shadow);
  solar+=.133*pow(NoH,56.)*scatter*(1.-storm);
+ solar*=mix(1.,.216,night)*(1.-.481*veil);
  // Foam accumulates where the FFT displacement compresses. Its history
  // persists after the crest breaks and decays independently at each scale.
  // World-space foam drifts through the hull pressure envelope. A wave
  // only paints white when it entrains air; the full contact line isn't foam.
  vec2 flow=(B.xy-.5)*.083+(texB.xy-.5)*.033;
- vec4 film=texture(detail,p*.049+vec2(-.005,.008)*clock+flow);
- vec2 oblique=vec2(.8*p.x+.6*p.y,-.6*p.x+.8*p.y);
+ vec4 film=texture(detail,world_detail*.049+vec2(-.005,.008)*clock+flow);
+ vec2 oblique=vec2(.8*world_detail.x+.6*world_detail.y,-.6*world_detail.x+.8*world_detail.y);
  vec4 cells=texture(detail,.139*oblique+vec2(-.011,.014)*clock+.073*(film.xy-.5));
  float patch=.66*film.w+.34*cells.w;
  float charge=smoothstep(.29,.74,patch+.29*breaking);
@@ -254,6 +300,13 @@ void fragment(){
  float shear=smoothstep(.11,.48,cross_wake)*(1.-smoothstep(.62,1.,cross_wake));
  float bands=mix(.79,1.37,shear)+filigree*.86;
  float churn=froth.x*bands*mix(.72,1.15,film.w)*(1.-.30*wake_age);
+ // GPU surface whitecaps and longer-lived air are independent populations.
+ // No extra synthetic hull-relative trail when the compute tank is active.
+ if(wake_on){
+  float fresh=wash.z*mix(.72,1.18,charge);
+  churn=fresh;
+  bow*=.832;
+ }
  float turbulence=clamp(max(max(churn,bow),cap),0.,1.342);
  float lace=.52*film.z+.31*cells.z+.17*texB.z;
  float density=turbulence+.53*(patch-.5)+.28*(lace-.5);
@@ -269,26 +322,41 @@ void fragment(){
  float bubbles=crest_cover*(.12+.85*bubble_film);
  bubbles*=1.-smoothstep(93.,422.,dist);
  // Dark water remains visible through the older, submerged aerated sheet.
- float bed=max(max(.71*froth.x,bow),cap);
+ float bed=max(max(max(.71*froth.x,bow),cap),wash.w*.88);
  float foam_bed=smoothstep(.19,1.08,bed+.21*(patch-.5))*medium;
  vec3 milk=mix(vec3(.031,.172,.183),vec3(.051,.112,.139),storm);
- color=mix(color,milk,clamp(foam_bed*.39,0.,1.));
+ milk*=mix(vec3(1.),vec3(.076,.125,.186),night);
+ float underwash=wash.w*(.63+.44*film.z+.283*texB.a);
+ color=mix(color,milk,clamp(foam_bed*.39+underwash*.374,0.,.864));
  vec3 white=vec3(.542,.662,.71)*(.69+.29*texA.b)+sun_color*NoL*.50;
+ white*=mix(vec3(1.),vec3(.066,.097,.153),night);
+ white*=1.-.124*veil;
  color=mix(color,white*mix(1.,.65,storm),bubbles);
- vec3 clear_mist=mix(vec3(.197,.325,.451),vec3(.32,.20,.17),evening);
- vec3 mist=mix(clear_mist,vec3(.156,.211,.255),storm)+sun_color*scatter*.237*(1.-storm);
- // At a grazing view, converge on the scene's own sky radiance, not a
- // fixed blue rim that remains blue during a sunset or overcast transition.
+ vec3 mist=mix(vec3(.201,.321,.403),vec3(.156,.211,.255),storm)+sun_color*scatter*.143*(1.-storm);
+ float far_haze=1.-exp(-max(.0,dist-35.)*(.00118+storm*.00418));
+ // Rain and storm clouds scatter cool illumination close to the water.
+ color=mix(color,color*vec3(.794,.811,.81)+vec3(.0095,.015,.022)*(1.-night*.827),storm*.734);
+ if(storm>.001) mist=mix(mist,vec3(.176,.228,.274),storm);
+ // Forward scattering warms distant water under a low sun. Diffuse
+ // cloud cover removes the hard solar shadow during a squall.
+ float late=1.-smoothstep(.18,.49,to_sun.y);
+ mist=mix(mist,vec3(.386,.342,.302)+sun_color*.264*scatter,late*(1.-storm)*.72);
+ mist=mix(mist,vec3(.019,.034,.064),night);
+ // Grazing fragments converge to the same graded atmosphere, including
+ // Codex's live cloud bank and moonlit horizon.
  mist=mix(mist,reflected_sky,.94*(1.-smoothstep(.008,.16,abs(eye.y))));
- float far_haze=1.-exp(-max(.0,dist-35.)*(.00118+storm*.00341));
+ color+=squall_flash*storm*vec3(.061,.124,.187)*(.29+fresnel+.49*bubbles);
  shaded=mix(color,mist,far_haze);
  glitter=min(vec3(21.),sun_color*solar*(1.-bubbles)*(1.-far_haze));
+ if(night>.5 && length(r)<28.){
+  glitter+=lamp_glints(wpos,N,eye)*(1.-bubbles*.81)*(1.-smoothstep(18.,28.,length(r)));
+ }
  NORMAL=normalize(mat3(VIEW_MATRIX)*N);
  ALBEDO=vec3(1.);
  ROUGHNESS=.062;
 }
 void light(){
  if(LIGHT_IS_DIRECTIONAL){
-  DIFFUSE_LIGHT+=shaded*mix(.474,1.,ATTENUATION)+glitter*ATTENUATION;
+  DIFFUSE_LIGHT+=shaded*mix(mix(.543,.944,storm),1.,ATTENUATION)+glitter*mix(ATTENUATION,1.,night*.769);
  }
 }

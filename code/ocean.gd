@@ -5,21 +5,30 @@ const FRAMES=[170,102,76]
 const SIZE=[208.0,42.0,7.872]
 const PERIOD=[36.,12.44,4.97]
 const CAP=[3.24,.868,.159]
-# Two deep-water swell trains break up the periodic FFT tiling. Wave vectors
-# are in rad/m; their angular frequencies follow omega^2 = g * |k|.
-const CROSS_K0 := Vector2(.016,-.035)
-const CROSS_K1 := Vector2(-.043,-.034)
 const WATER=preload("res://shaders/water.gdshader")
 const DISP=["swells","chop","ripples"]
 const GRAD=["normals_a","normals_b","normals_c"]
+# Unlooped deep-water waves beyond the useful low-frequency range of
+# the tiled FFT. Each train is wavelength (m), direction, amplitude, phase.
+const TRAINS := [
+ Vector4(175.4,-.940,.186,1.200), Vector4(136.3,-.535,.157,3.424),
+ Vector4(124.4,-.232,.134,5.380), Vector4(238.1, .052,.079,2.724),
+ Vector4( 89.3, .795,.096,1.796), Vector4(109.3,1.192,.068,4.957)
+]
+var phase_shift:=PackedFloat64Array([0.,0.,0.,0.,0.,0.])
+var long_waves:=PackedVector4Array()
 var mat=ShaderMaterial.new()
 var displacement:Array[PackedByteArray]=[]
 var plane=MeshInstance3D.new()
 var grids={}
 var sea_clock=0.
+var offsets:Array[Vector2]=[Vector2.ZERO,Vector2.ZERO,Vector2.ZERO]
+# A modulo-10 km translation preserves each detail-texture frequency after
+# the 1 km local-origin shift. FFT volumes carry their own independent phases.
+var detail_origin:=Vector2.ZERO
+const SHIFT_UNIFORMS=["shift_a","shift_b","shift_c"]
 var amp=Vector3.ONE
 var frame_index=Vector3.ZERO
-var cross_state := Vector4.ZERO # phase0, phase1, amplitude0, amplitude1
 var mirror=SubViewport.new()
 var flip=Camera3D.new()
 var track=PackedVector4Array()
@@ -44,9 +53,11 @@ func volume(bytes:PackedByteArray,n:int,frames:int)->ImageTexture3D:
  if err!=OK: push_error("Volume upload: "+str(err))
  return tex
 
+func _init():
+ long_waves.resize(TRAINS.size())
+
 func _ready():
  mat.shader=WATER
- mat.set_shader_parameter("cross_k",Vector4(CROSS_K0.x,CROSS_K0.y,CROSS_K1.x,CROSS_K1.y))
  for i in 3:
   var file=FileAccess.open("res://art/ocean%d.bin"%i,FileAccess.READ)
   var bytes=N[i]*N[i]*4*FRAMES[i]
@@ -119,7 +130,7 @@ func quality(level:int):
 func sample_layer(pos:Vector2,k:int)->Vector3:
  var n:int=N[k]
  var data=displacement[k]
- var p=pos*(float(n)/SIZE[k])-Vector2(.5,.5)
+ var p=(pos+offsets[k])*(float(n)/SIZE[k])-Vector2(.5,.5)
  var x=posmod(floori(p.x),n)
  var y=posmod(floori(p.y),n)
  var f=frame_index[k]
@@ -139,21 +150,30 @@ func sample_layer(pos:Vector2,k:int)->Vector3:
    val+=d.lerp(e,u.x)*w
  return (val/255.-Vector3(.5,.5,.5))*2.*CAP[k]*amp[k]
 
+func roll_height(p:Vector2)->float:
+ var lift:=0.
+ for shape:Vector4 in long_waves:
+  lift+=shape.w*sin(p.x*shape.x+p.y*shape.y+shape.z)
+ return lift
+
+func swell_state(time:float,sea:float):
+ for i in TRAINS.size():
+  var v:Vector4=TRAINS[i]
+  var k:=TAU/v.x
+  var theta:=v.w+phase_shift[i]-time*sqrt(9.81*k)
+  long_waves[i]=Vector4(k*sin(v.y),-k*cos(v.y),fposmod(theta,TAU),v.z*sea)
+ mat.set_shader_parameter("long_waves",long_waves)
+
 func surface(x:float,z:float)->float:
  var p=Vector2(x,z)
  var first=sample_layer(p,0)
  var origin=p-Vector2(.828*first.x,.754*first.z)/maxf(1.,amp.x*.694)
  var v=sample_layer(origin,0)
- # The shader adds these swells *after* horizontal FFT displacement, so
- # buoyancy samples their height in the same final world-space coordinates.
- var cross_height := cross_state.z*sin(p.dot(CROSS_K0)+cross_state.x)
- cross_height += cross_state.w*sin(p.dot(CROSS_K1)+cross_state.y)
- return v.y+.71*sample_layer(origin,1).y+cross_height
+ return v.y+.71*sample_layer(origin,1).y+roll_height(p)
 
 func advance(time:float,sea:float):
  sea_clock=time
- cross_state=Vector4(fposmod(-.61444*time,TAU),fposmod(1.71-.73332*time,TAU),.22*sea,.12*sea)
- mat.set_shader_parameter("cross_state",cross_state)
+ swell_state(time,sea)
  amp=Vector3(sea, .18+.797*pow(sea,.862),.11+.774*sqrt(sea))
  var phase=Vector3.ZERO
  for k in 3:
@@ -191,6 +211,48 @@ func update_view(cam:Camera3D,center:Vector2,forward:Vector2,speed:float):
  flip.look_at(eye+aim,top)
  var projection=flip.get_camera_projection()*Projection(flip.global_transform.affine_inverse())
  mat.set_shader_parameter("reflected_clip",projection)
+
+func translate_domain(shift:Vector2):
+ detail_origin=(detail_origin+shift).posmod(10000.)
+ mat.set_shader_parameter("detail_origin",detail_origin)
+ for i in TRAINS.size():
+  var v:Vector4=TRAINS[i]
+  var advance_phase:float=TAU/v.x*(shift.x*sin(v.y)-shift.y*cos(v.y))
+  phase_shift[i]=fposmod(phase_shift[i]+advance_phase,TAU)
+ swell_state(sea_clock,amp.x)
+ for k in 3:
+  offsets[k]=(offsets[k]+shift).posmod(SIZE[k])
+  mat.set_shader_parameter(SHIFT_UNIFORMS[k],offsets[k])
+ for i in track.size():
+  var stamp=track[i]
+  track[i]=Vector4(stamp.x-shift.x,stamp.y-shift.y,stamp.z,stamp.w)
+  var shown: Vector4=track_uniform[i]
+  track_uniform[i]=Vector4(shown.x-shift.x,shown.y-shift.y,shown.z,shown.w)
+ # The next update interpolates from this last frame in the same local domain.
+ last_stern-=shift
+ mat.set_shader_parameter("stern",track_uniform)
+
+# Sample closer to the skin than buoyancy does. Invert the same reduced
+# horizontal chop used near the hull, with a pressure rise at the entrance.
+func skin_height(p:Vector2,plank:Vector3,speed:float)->float:
+ var first=sample_layer(p,0)
+ var beam=absf(plank.x)
+ var compress=.47+.53*smoothstep(2.,7.,beam+maxf(0.,absf(plank.z)-9.))
+ var q=p-Vector2(.828*first.x,.754*first.z)*(compress/maxf(1.,amp.x*.694))
+ var aft=10.93+plank.z
+ var edge=beam-clampf(.318*aft+.33,0.,3.61)
+ var vessel=smoothstep(-.21,1.36,aft)*(1.-smoothstep(10.,23.,aft))
+ var rise=.39*exp(-edge*edge*.771)*vessel
+ return sample_layer(q,0).y+sample_layer(q,1).y+rise*speed+roll_height(p)
+
+# Two gilded stern lamps and screened red/green position lights. Their
+# glints on the water follow the pitch and heel of the hull.
+func lamp_positions(pose:Transform3D):
+ var points:=PackedVector3Array()
+ for v in [Vector3(-1.56,3.875,9.843),Vector3(1.56,3.875,9.843),
+  Vector3(-3.015,2.814,.578),Vector3(3.015,2.814,.578)]:
+  points.push_back(pose*v)
+ mat.set_shader_parameter("lamps",points)
 
 
 static func reflection_extent(pixel_extent:Vector2i,quality_id:int)->Vector2i:
