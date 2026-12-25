@@ -1,5 +1,6 @@
 extends Node3D
 const SCENE=preload("res://art/fittings.glb")
+const BINNACLE=preload("res://art/ultimate_binnacle.glb")
 const DETAIL=preload("res://shaders/fittings.gdshader")
 const GRAIN=preload("res://art/teak_veneer_Diffuse.jpg")
 const NORMAL=preload("res://art/teak_veneer_nor_gl.jpg")
@@ -40,6 +41,16 @@ func _ready() -> void:
 				m.set_shader_parameter("wear",WEAR)
 				surfaces[label]=m
 			item.set_surface_override_material(i,surfaces[label])
+
+	# The steel hood, lamp and crystal follow the fixed inclined gimbal;
+	# unlike the compass card they must NEVER counterrotate with heading.
+	var weather_case:=BINNACLE.instantiate() as Node3D
+	weather_case.name="BinnacleWeatherGear"
+	assembly.add_child(weather_case)
+	weather_case.transform=dial.transform
+	for child in weather_case.find_children("*","MeshInstance3D",true,false):
+		if child.name in [&"WatchCrystal",&"LampGlass"]:
+			child.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 func update_hardware(dt:float, heading:float, rudder:float, storm:float) -> void:
 	# Counterrotate the marked card in its inclined magnetic binnacle.
