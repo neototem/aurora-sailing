@@ -1,0 +1,52 @@
+extends Node3D
+const SCENE=preload("res://art/fittings.glb")
+const DETAIL=preload("res://shaders/fittings.gdshader")
+const GRAIN=preload("res://art/teak_veneer_Diffuse.jpg")
+const NORMAL=preload("res://art/teak_veneer_nor_gl.jpg")
+const WEAR=preload("res://art/teak_veneer_Rough.jpg")
+var helm:MeshInstance3D
+var dial:MeshInstance3D
+var inclination:Basis
+var rose:=0.
+var ready_dial:=false
+var surfaces:Dictionary={}
+var damp:=-2.
+
+func _ready() -> void:
+	var assembly:=SCENE.instantiate()
+	add_child(assembly)
+	helm=assembly.get_node("TurnedHelm")
+	dial=assembly.get_node("CompassRose")
+	inclination=dial.basis
+	for item in assembly.get_children():
+		if not item is MeshInstance3D:continue
+		for i in item.mesh.get_surface_count():
+			var source:StandardMaterial3D=item.get_active_material(i)
+			var label:=source.resource_name
+			if not surfaces.has(label):
+				var m:=ShaderMaterial.new()
+				m.shader=DETAIL
+				var type:=0
+				if label in ["Rosewood","Oak","Ebony"]: type=1
+				elif source.metallic>.5: type=2
+				elif label in ["Manila","Weathered tar","Sailcloth","Sailcloth blue"]: type=3
+				elif label in ["Crimson enamel","Compass ivory"]: type=4
+				m.set_shader_parameter("kind",type)
+				m.set_shader_parameter("paint",source.albedo_color)
+				m.set_shader_parameter("metal",source.metallic)
+				m.set_shader_parameter("finish",source.roughness)
+				m.set_shader_parameter("veneer",GRAIN)
+				m.set_shader_parameter("pores",NORMAL)
+				m.set_shader_parameter("wear",WEAR)
+				surfaces[label]=m
+			item.set_surface_override_material(i,surfaces[label])
+
+func update_hardware(dt:float, heading:float, rudder:float, storm:float) -> void:
+	# Counterrotate the marked card in its inclined magnetic binnacle.
+	rose=lerp_angle(rose,heading,1.-exp(-5.1*dt)) if ready_dial else heading
+	ready_dial=true
+	dial.basis=inclination*Basis(Vector3.UP,rose)
+	helm.rotation.z=-rudder*2.477
+	if absf(damp-storm)>.007:
+		damp=storm
+		for mat in surfaces.values(): mat.set_shader_parameter("damp",storm)

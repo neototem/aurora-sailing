@@ -110,15 +110,17 @@ void fragment(){
             metallic=.41*strap+.5*pin;
         }
     }else if(surface_type==1){
-        // Tarnish is a rough dielectric layer over brass. Leaving it gold
-        // and metallic in the reflections makes old fittings look painted.
-        float oxide=smoothstep(.56,.83,.46*r+.54*patina);
-        vec3 alloy=mix(vec3(.73,.456,.19),vec3(.94,.715,.39),COLOR.g);
-        c=mix(alloy,vec3(.108,.114,.069),oxide*.83);
-        metallic=mix(.98,.22,oxide);
-        rough=mix(.205+.115*r,.57,oxide);
-        depth=.055+.11*oxide;
-        polish=.06+.15*wet;
+        // Directional tool marks follow the remodeled brass surfaces.
+        // The oxide is a rough low-metalness layer, not uniformly gold tint.
+        float brass=smoothstep(.389,.711,COLOR.g);
+        float brushing=texture(wear,vec2(local.x+local.z,local.y*8.3)).r;
+        float oxide=smoothstep(.51,.81,.48*brushing+.40*r+.12*patina);
+        vec3 alloy=mix(vec3(.505,.253,.072),vec3(.761,.486,.166),brass);
+        c=mix(alloy,vec3(.135,.118,.068),oxide*.78)*(.903+.182*patina);
+        metallic=mix(.92,.26,oxide);
+        rough=mix(.181+.168*patina+.121*brushing,.57,oxide);
+        depth=.14+.19*oxide;
+        polish=.09+.15*wet;
     }else if(surface_type==2){
         c=vec3(.014,.037,.052);
         metallic=.61;

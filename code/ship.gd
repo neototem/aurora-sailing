@@ -3,7 +3,6 @@ extends Node3D
 ## Spar transforms, halyards, sail patches and control lines follow one rig.
 
 const SHIP = preload("res://art/ship.res")
-const HELM = preload("res://art/wheel.res")
 const SPARS = [preload("res://art/spars0.res"),preload("res://art/spars1.res")]
 const RUNNING_LINE = preload("res://shaders/rigging_detail.gdshader")
 const TIMBER = preload("res://shaders/ship_material.gdshader")
@@ -21,7 +20,6 @@ const RIG = [
     [1.72,3.95,14.48,17.41,1.06,9.71,21.73],
     [-5.35,3.14,12.76,15.51,.55,6.34,18.58]
 ]
-const WHEEL_HUB = Vector3(0,3.41328,8.115)
 
 class Fabric:
     var material: ShaderMaterial
@@ -44,6 +42,7 @@ class Mast:
     var mount: Node3D
     var main: Fabric
     var top: Fabric
+    var boom_mesh: MeshInstance3D
     var gaff: MeshInstance3D
     var peak_lift: MeshInstance3D
     var throat_lift: MeshInstance3D
@@ -72,7 +71,6 @@ var running: Array[ShaderMaterial]=[]
 var lanterns: Array[OmniLight3D]=[]
 var masts: Array[Mast]=[]
 var jibs: Array[Jib]=[]
-var wheel: Node3D
 var flag_material: ShaderMaterial
 var cloth_grid: ArrayMesh
 var halyard_shape: CylinderMesh
@@ -85,11 +83,6 @@ func _ready() -> void:
     name = "Aurora"
     _prepare_finishes()
     _baked(self,SHIP,"Hull and standing rigging")
-    wheel = Node3D.new()
-    wheel.name = "Helm"
-    wheel.position = WHEEL_HUB
-    add_child(wheel)
-    _baked(wheel,HELM,"Wheel").position = -WHEEL_HUB
     cloth_grid = _grid(72,64)
     # Two shared tube templates: taut lines need few axial sections; sheets
     # get extra loops to preserve the eased curve in deck-camera close-ups.
@@ -245,7 +238,7 @@ func _mast(idx:int) -> void:
     rig.mount.name="Main rig" if main else "Fore rig"
     rig.mount.position.z=v[0]
     add_child(rig.mount)
-    _baked(rig.mount,SPARS[idx],"Boom")
+    rig.boom_mesh=_baked(rig.mount,SPARS[idx],"Boom")
     rig.foot=Vector3(0,y+.023,.173)
     rig.clew=Vector3(0,y+v[4],w)
     rig.throat=Vector3(0,v[2],.145)
@@ -269,9 +262,13 @@ func _mast(idx:int) -> void:
 func _jib(idx:int) -> void:
     var jib:=Jib.new()
     var delta:float=[0.,.51,1.][idx]
-    jib.foot=Vector3(0,4.18-1.39*delta,-16.61+5.024*delta)
-    jib.head=Vector3(0,18.66-5.95*delta,-5.412)
-    jib.clew=Vector3(0,5.19-1.59*delta,-9.54+3.262*delta)
+    # The remodel raises the inner staysail over the bow caprail.
+    var anchor:=Vector3(0,4.18-1.39*delta,-16.61+5.024*delta)
+    jib.head=Vector3(0,18.72-5.95*delta,-5.35)
+    var offset:float=[0.,.057,.184][idx]
+    jib.foot=anchor.lerp(jib.head,offset)
+    var height:float=[5.19,4.784,4.88][idx]
+    jib.clew=Vector3(0,height,-9.54+3.262*delta)
     jib.sail=_sail(self,"Headsail "+str(idx+1),2,1.324-.398*delta,9.-idx,idx*1.223)
     jib.thimble=_sheave(self)
     jib.thimble.scale=Vector3(.133,.181,.137)
@@ -345,27 +342,32 @@ func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:f
     # Navigation now supplies signed pressure and the actual inertial boom
     # angle. Do not depower a dead run just because the ensign points forward.
     var eased:=boom
-    wheel.rotation.z=-rudder*2.477
     for i in masts.size():
         var mast:=masts[i]
         var angle:=eased*(1. if i==0 else .773)
         mast.mount.rotation.y=angle
         _runners(mast,i,angle,wind*full)
+        # Lift the main boom above the ensign during a tack; carry the
+        # lower sail corner and block anchor along with that exact spar.
+        var lift:float=0. if i==1 else -.086*(1.-smoothstep(.04,.207,absf(angle)))
+        var rotation:=Basis(Vector3.RIGHT,lift)
+        mast.boom_mesh.transform=Transform3D(rotation,mast.foot-rotation*mast.foot)
+        var lower_corner:=mast.boom_mesh.transform*mast.clew
         var gaff_a:=mast.foot.lerp(mast.throat,full)
         # A rigid gaff falls parallel to the boom as the halyards pay out.
-        var foot_axis:=mast.clew-mast.foot
+        var foot_axis:=lower_corner-mast.foot
         var spar_axis:=mast.peak-mast.throat
         var rake:=lerpf(atan2(foot_axis.y,foot_axis.z),atan2(spar_axis.y,spar_axis.z),smoothstep(.041,1.,full))
         var gaff_b:=gaff_a+Vector3(0,sin(rake),cos(rake))*spar_axis.length()
         var end:=gaff_a.lerp(mast.head,tops)
-        mast.main.shape(mast.foot,mast.clew,gaff_a,gaff_b,full,wind,t,storm)
+        mast.main.shape(mast.foot,lower_corner,gaff_a,gaff_b,full,wind,t,storm)
         mast.top.shape(gaff_a,gaff_b,end,end,tops,wind,t,storm)
         var tip:=gaff_b+(gaff_b-gaff_a).normalized()*.188
         _span(mast.gaff,gaff_a,tip,.122)
         _span(mast.peak_lift,mast.head,tip,.019)
         _span(mast.throat_lift,mast.head,gaff_a.lerp(gaff_b,.57),.017)
         _span(mast.throat_rope,mast.head+Vector3(0,0,.091),gaff_a,.021)
-        var anchor_h:=mast.mount.transform*mast.foot.lerp(mast.clew,.805)
+        var anchor_h:=mast.mount.transform*mast.foot.lerp(lower_corner,.805)
         var pad:=mast.pad
         var strap:=anchor_h.lerp(pad,.19)
         var floor_block:=pad.lerp(anchor_h,.191)
@@ -389,7 +391,9 @@ func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:f
         for j in 2:
             var sign_x:float=1. if j==0 else -1.
             var line:=jib.sheets[j]
-            var lead:=_rail(-3.527+1.493*i,sign_x)
+            # New fairleads are at bow caprail stanchions, not the deck.
+            var station:float=-10.77+20.95*float(3+i)/24.
+            var lead:=_rail(station,sign_x)+Vector3.UP*.633
             _span(line,clew,lead,.016)
             # The loaded sheet leads to the clew side; the opposite sheet
             # eases smoothly through the tack. Bound sag against deck height
@@ -398,7 +402,10 @@ func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:f
             var ratio := lerpf(.010, .064, eased_sheet)
             var chord := maxf(.01, lead.distance_to(clew))
             var clearance := .23 * (absf(clew.y - lead.y) + .08)
-            line.set_instance_shader_parameter("sag_ratio", minf(ratio, clearance / chord))
+            # Preserve the tightened sheet limits of the remodel even
+            # before gravity is projected perpendicular to the chord.
+            var dip_limit := lerpf(.028, .186, eased_sheet)
+            line.set_instance_shader_parameter("sag_ratio", minf(ratio, minf(clearance, dip_limit) / chord))
     flag_material.set_shader_parameter("sim_time",t)
     flag_material.set_shader_parameter("orientation",flag)
     flag_material.set_shader_parameter("strength",.547+storm*.41)
