@@ -43,6 +43,8 @@ func update(ship, water, nav, daylight: float, quality: int) -> void:
 	var transform:Transform3D = ship.transform
 	var clear:float = delta*DRY_RATE*lerpf(1.,.29,nav.storm)
 	var speed:float = clampf(nav.speed*.195,0.,1.55)
+	# The GPU tank owns the remaining response in the full renderer.
+	var analytic_share := .659 if water.mat.get_shader_parameter("wake_on")==true else 1.
 	var tilt:float = maxf(.41,transform.basis.y.y)
 	for row in 2:
 		var start := row*STATIONS
@@ -53,7 +55,7 @@ func update(ship, water, nav, daylight: float, quality: int) -> void:
 			if i%step==0 or i==STATIONS-1:
 				var point := base
 				if not reset: point += transform.basis.y*level[index]
-				var surface:float = water.skin_height(Vector2(point.x,point.z),plank,speed)
+				var surface:float = water.skin_height(Vector2(point.x,point.z),plank,speed,nav.pos,nav.fwd,analytic_share)
 				level[index]=(surface-base.y)/tilt
 				if step==2 and i>1 and i%2==0:
 					level[index-1]=(level[index-2]+level[index])*.5
