@@ -9,6 +9,14 @@ uniform vec3 phase;
 uniform vec3 intensity;
 uniform vec4 cross_k;
 uniform vec4 cross_state;
+uniform bool six_trains=false;
+uniform vec4 long_waves[6]; // xy=k, z=rebased phase, w=amplitude
+uniform vec2 shift_a;
+uniform vec2 shift_b;
+uniform vec2 shift_c;
+uniform bool wake_on=false;
+uniform vec2 wake_anchor;
+uniform sampler2D wake_field : filter_linear, repeat_disable;
 uniform vec2 origin;
 uniform vec2 heading = vec2(0.,-1.);
 uniform float speed;
@@ -37,17 +45,25 @@ float lower_edge(float p) {
 }
 vec3 ocean_point(vec2 p,vec2 eye) {
  float dist=distance(p,eye);
- vec3 d=(textureLod(swells,vec3(p/208.,phase.x),0.).rgb-.5)*6.48*intensity.x
-       +(textureLod(chop,vec3(p/42.,phase.y),0.).rgb-.5)*1.736*intensity.y*(1.-smoothstep(120.,350.,dist))
-       +(textureLod(ripples,vec3(p/7.872,phase.z),0.).rgb-.5)*.318*intensity.z*(1.-smoothstep(26.,81.,dist));
+ vec3 d=(textureLod(swells,vec3((p+shift_a)/208.,phase.x),0.).rgb-.5)*6.48*intensity.x
+       +(textureLod(chop,vec3((p+shift_b)/42.,phase.y),0.).rgb-.5)*1.736*intensity.y*(1.-smoothstep(120.,350.,dist))
+       +(textureLod(ripples,vec3((p+shift_c)/7.872,phase.z),0.).rgb-.5)*.318*intensity.z*(1.-smoothstep(26.,81.,dist));
  vec2 r=p-origin; float along=dot(r,heading), beam=abs(dot(r,vec2(-heading.y,heading.x))), aft=10.93-along;
  float edge=beam-clamp(.318*aft+.33,0.,3.61), kelvin=beam-aft*.33;
  float pressure=.39*exp(-edge*edge*.771)*smoothstep(-.21,1.36,aft)*(1.-smoothstep(10.,23.,aft));
  float arm=exp(-.127*kelvin*kelvin)*smoothstep(.5,9.,aft)*(1.-smoothstep(14.,58.,aft));
- d.y+=(pressure+arm*(.16*cos(kelvin*2.3)-.061*cos(aft*.87+kelvin*1.42)))*clamp(speed*.195,0.,1.55);
+ d.y+=(pressure+arm*(.16*cos(kelvin*2.3)-.061*cos(aft*.87+kelvin*1.42)))*clamp(speed*.195,0.,1.55)*(wake_on?.659:1.);
  d.xz*=vec2(.828,.754)/max(1.,intensity.x*.694)*(.47+.53*smoothstep(2.,7.,beam+max(0.,abs(along)-9.)));
  vec2 q=p+d.xz;
- d.y+=dot(sin(vec2(dot(q,cross_k.xy),dot(q,cross_k.zw))+cross_state.xy),cross_state.zw);
+ if(six_trains){
+  for(int k=0;k<6;k++) d.y+=long_waves[k].w*sin(dot(q,long_waves[k].xy)+long_waves[k].z);
+ }else{
+  d.y+=dot(sin(vec2(dot(q,cross_k.xy),dot(q,cross_k.zw))+cross_state.xy),cross_state.zw);
+ }
+ if(wake_on){
+  vec2 st=(q-wake_anchor)/128.+.5;
+  if(max(abs(st.x-.5),abs(st.y-.5))<.5)d.y+=textureLod(wake_field,st,0.).r*.84;
+ }
  return vec3(q.x,d.y,q.y);
 }
 void vertex(){
@@ -70,7 +86,7 @@ void vertex(){
  vec3 surf=a*(upper?1.-f.y:f.x)+b*(upper?1.-f.x:f.y)+c*abs(1.-f.x-f.y);
  vec3 n=normalize(cross(b-c,a-c)); if(n.y<0.) n=-n;
  // Rotor lift and subduction are tied to nav.time, not wall-clock TIME.
- float immersion=storm*(.035+.10*pow(.5+.5*sin(clock*.57+id+p.x*.082),3.))+wash*.36;
+ float immersion=storm*(.035+.10*pow(.5+.5*sin(clock*.57+id),3.))+wash*.36;
  float height=VERTEX.y+.018-immersion;
  VERTEX=surf+n*height;
  NORMAL=normalize(vec3(NORMAL.x+n.x*max(0.,NORMAL.y),NORMAL.y,NORMAL.z+n.z*max(0.,NORMAL.y)));

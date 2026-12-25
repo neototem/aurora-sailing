@@ -15,7 +15,13 @@ var batches: Array[MultiMesh] = []
 var draws: Array[MultiMeshInstance3D] = []
 var density_cells := {}
 var visits: Array = []
+# Origin and current each use an integer cell + a small fractional offset.
+# A million-metre voyage never casts a million-metre plant position to float.
+var domain_cell := Vector2i.ZERO
+var domain_tail := Vector2.ZERO
+var current_cell := Vector2i.ZERO
 var drift := Vector2.ZERO
+var six_trains := false
 var last_t := -1.
 var prior_cell := Vector2i(2147483647,2147483647)
 var prior_lod := -1
@@ -80,8 +86,8 @@ func populate(cell:Vector2i) -> Array:
 	rng.seed=hash(Vector3i(cell.x,cell.y,46113))
 	var start:=cell==Vector2i(0,-1)
 	if not start and rng.randf()>.37:return []
-	var center:=Vector2(cell)*CELL+Vector2(rng.randf_range(12.,42.),rng.randf_range(12.,42.))
-	if start:center=Vector2(14.4,-8.5)
+	var center:=Vector2(rng.randf_range(12.,42.),rng.randf_range(12.,42.))
+	if start:center=Vector2(14.4,CELL-8.5)
 	var axis:=Vector2(-.26,-.97).rotated(rng.randf_range(-.70,.70))
 	var perp:=axis.orthogonal()
 	var sites: Array = []
@@ -92,8 +98,21 @@ func populate(cell:Vector2i) -> Array:
 			var p:=point+axis*g.x+perp*g.y
 			var size:=rng.randf_range(.49,1.25)*(.64 if j%4==3 else 1.)
 			# Center, yaw, size, morphology seed; custom data RGB (phase, age, reserved).
-			sites.append([p,rng.randf()*TAU,size,rng.randi()%FORMS,Color(rng.randf(),rng.randf(),0.,1.)])
+			sites.append([p,rng.randf()*TAU,size,rng.randi()%FORMS,Color(rng.randf(),rng.randf(),0.,1.),cell])
 	return sites
+
+func translate_domain(shift:Vector2) -> void:
+	# Main subtracts shift from every local position. The absolute seeded cell
+	# remains untouched; only its small render-relative transform changes.
+	domain_tail+=shift
+	var cells:=Vector2i((domain_tail/CELL).floor())
+	domain_cell+=cells
+	domain_tail-=Vector2(cells)*CELL
+	last_inventory=-1.
+
+func site_position(site:Array) -> Vector2:
+	var key:Vector2i=site[5]
+	return Vector2(key-domain_cell+current_cell)*CELL+Vector2(site[0])-domain_tail+drift
 
 func load_cells(cell:Vector2i,q:int) -> void:
 	var next:={}
@@ -114,15 +133,36 @@ func step(nav,water,camera:Camera3D,quality:int) -> void:
 		var wind:Vector3=nav.air_velocity()
 		# Background surface current plus ~1.2% windage; no speed/heading teleport.
 		drift+=(Vector2(.063,.024)+.012*Vector2(wind.x,wind.z))*(time-last_t)
+		var crossed:=Vector2i((drift/CELL).floor())
+		if crossed!=Vector2i.ZERO:
+			current_cell+=crossed
+			drift-=Vector2(crossed)*CELL
+			last_inventory=-1.
 	elif last_t>=0. and time<last_t:
 		drift=Vector2.ZERO
+		current_cell=Vector2i.ZERO
 		last_inventory=-1.
 	last_t=time
 	if bound_water!=water:
-		for key in ["swells","chop","ripples","cross_k"]:
+		six_trains=water.has_method("roll_height")
+		material.set_shader_parameter("six_trains",six_trains)
+		if not six_trains:material.set_shader_parameter("cross_k",water.mat.get_shader_parameter("cross_k"))
+		for key in ["swells","chop","ripples"]:
 			material.set_shader_parameter(key,water.mat.get_shader_parameter(key))
 		bound_water=water
-	for key in ["phase","intensity","cross_state"]:
+	if six_trains:
+		material.set_shader_parameter("long_waves",water.long_waves)
+		material.set_shader_parameter("shift_a",water.offsets[0])
+		material.set_shader_parameter("shift_b",water.offsets[1])
+		material.set_shader_parameter("shift_c",water.offsets[2])
+		var wake_on:bool=water.mat.get_shader_parameter("wake_on")==true
+		material.set_shader_parameter("wake_on",wake_on)
+		if wake_on:
+			material.set_shader_parameter("wake_field",water.mat.get_shader_parameter("wake_field"))
+			material.set_shader_parameter("wake_anchor",water.mat.get_shader_parameter("wake_anchor"))
+	else:
+		material.set_shader_parameter("cross_state",water.mat.get_shader_parameter("cross_state"))
+	for key in ["phase","intensity"]:
 		material.set_shader_parameter(key,water.mat.get_shader_parameter(key))
 	material.set_shader_parameter("drift",drift)
 	material.set_shader_parameter("origin",nav.pos)
@@ -131,7 +171,7 @@ func step(nav,water,camera:Camera3D,quality:int) -> void:
 	material.set_shader_parameter("clock",time)
 	material.set_shader_parameter("storm",nav.storm)
 	var eye:=Vector2(camera.global_position.x,camera.global_position.z)
-	var cell:=Vector2i(((eye-drift)/CELL).floor())
+	var cell:=domain_cell-current_cell+Vector2i(((eye+domain_tail-drift)/CELL).floor())
 	var changed:=q!=prior_lod
 	if q!=prior_lod:
 		material.set_shader_parameter("half_grid",GRID[q]*.5)
@@ -153,7 +193,7 @@ func step(nav,water,camera:Camera3D,quality:int) -> void:
 	tri_drawn=0
 	var limit:float=LIMIT[q]
 	for site in visits:
-		var p:Vector2=site[0]
+		var p:=site_position(site)-drift
 		var dist:=eye.distance_to(p+drift)
 		# Outside the ocean's near displacement grid is never populated (even
 		# for third-party detached/free-camera rigs).
@@ -177,6 +217,11 @@ func step(nav,water,camera:Camera3D,quality:int) -> void:
 	for i in batches.size():
 		batches[i].visible_instance_count=counts[i]
 		batches[i].custom_aabb=AABB(Vector3(eye.x-limit-10.,-12.,eye.y-limit-10.),Vector3(2.*limit+20.,25.,2.*limit+20.))
+
+func _exit_tree() -> void:
+	# The compute wake owns its render-device texture; release our sampler
+	# reference before that owner shuts the device down.
+	material.set_shader_parameter("wake_field",null)
 
 class Morphology:
 	var pts:=PackedVector3Array()

@@ -26,13 +26,13 @@ func run()->void:
 	var flora=preload("res://code/marine_flora.gd").new()
 	game.add_child(flora)
 	var site:Array=flora.populate(Vector2i(0,-1))
-	var chosen:Vector2=site[0][0]
+	var chosen:Vector2=flora.site_position(site[0])
 	var best:=-1.
 	for tuft in site:
-		var c0:Vector2=tuft[0]
+		var c0:Vector2=flora.site_position(tuft)
 		var density:=float(tuft[2])
 		for neighbor in site:
-			density+=.9*float(neighbor[2])*exp(-2.*c0.distance_squared_to(neighbor[0]))
+			density+=.9*float(neighbor[2])*exp(-2.*c0.distance_squared_to(flora.site_position(neighbor)))
 		if density>best:
 			best=density
 			chosen=c0

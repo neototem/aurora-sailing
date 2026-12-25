@@ -17,7 +17,12 @@ func corner(w,p:Vector2,cam:Vector2)->Vector3:
 	var c:Vector3=w.sample_layer(p,2)
 	var d:=a+b*(1.-smoothstep(120.,350.,dist))+c*(1.-smoothstep(26.,81.,dist))
 	var q:=p+Vector2(d.x*.828,d.z*.754)/maxf(1.,w.amp.x*.694)
-	var y:float=d.y+sin(q.dot(OCEAN.CROSS_K0)+w.cross_state.x)*w.cross_state.z+sin(q.dot(OCEAN.CROSS_K1)+w.cross_state.y)*w.cross_state.w
+	var y:float=d.y
+	if w.has_method("roll_height"):
+		y+=w.roll_height(q)
+	else:
+		var ck:Vector4=w.mat.get_shader_parameter("cross_k")
+		y+=sin(q.dot(Vector2(ck.x,ck.y))+w.cross_state.x)*w.cross_state.z+sin(q.dot(Vector2(ck.z,ck.w))+w.cross_state.y)*w.cross_state.w
 	return Vector3(q.x,y,q.y)
 func edge_lower(f,p:float,n:float)->int:
 	var l:=0
@@ -92,7 +97,10 @@ func run()->void:
 			f.step(nav,water,cam,2)
 			dt_usec+=Time.get_ticks_usec()-before
 			peak=maxi(peak,f.tri_drawn)
-		check(f.material.get_shader_parameter("cross_state")==water.cross_state,"same bound cross swell state")
+		if water.has_method("roll_height"):
+			check(f.material.get_shader_parameter("long_waves")==water.long_waves,"same six rebased swell trains")
+		else:
+			check(f.material.get_shader_parameter("cross_state")==water.cross_state,"same bound cross swell state")
 		check(f.material.get_shader_parameter("phase")==water.mat.get_shader_parameter("phase"),"same bound FFT phases")
 		check(is_equal_approx(float(f.material.get_shader_parameter("storm")),float(nav.storm)),"weather passed to flora")
 		stats.append([snappedf(sqrt(rms/samples),.001),snappedf(err,.001)])
@@ -107,6 +115,24 @@ func run()->void:
 	check((f.drift-drift_before).distance_to(expected)<.00001,"wind/current advection")
 	check(f.count_drawn>0 and f.detailed_drawn>0,"starting passage renders real resolved and reduced clumps")
 	var high_count:int=f.count_drawn
+	var anchor:Array=f.populate(Vector2i(0,-1))[0]
+	var old_position:Vector2=f.site_position(anchor)
+	var old_surface:float=water.surface(old_position.x,old_position.y)
+	var shift:=Vector2(1000.,-1000.)
+	f.translate_domain(shift)
+	nav.pos-=shift
+	cam.position-=Vector3(shift.x,0.,shift.y)
+	if water.has_method("translate_domain"):water.translate_domain(shift)
+	f.step(nav,water,cam,2)
+	var new_position:Vector2=f.site_position(anchor)
+	check((new_position+shift).distance_to(old_position)<.0002,"continuous rebased absolute tuft")
+	check(f.count_drawn==high_count,"identical post-rebase membership")
+	if water.has_method("skin_height"):
+		check(absf(water.surface(new_position.x,new_position.y)-old_surface)<.0006,"real water stays coherent across 1 km rebase")
+		check(f.material.get_shader_parameter("shift_c")==water.offsets[2],"fractional ripple shift forwarded")
+		var skin:float=water.skin_height(new_position,Vector3(24.,0.,-21.),0.)
+		check(absf(skin-old_surface)<.38,"real near-skin height under raft")
+		print("1km local origin reset: absolute site error ",(new_position+shift).distance_to(old_position)," m, true water height change ",absf(water.surface(new_position.x,new_position.y)-old_surface)," m")
 	f.step(nav,water,cam,0)
 	check(f.count_drawn<=high_count and f.prior_lod==0,"low quality batched radius")
 	cam.position=Vector3(1e5,2.,-1e5);f.step(nav,water,cam,0)
