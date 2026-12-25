@@ -17,6 +17,9 @@ const CLOUDS=preload("res://art/squall.hdr")
 var last_squall_frame=-1
 var last_flash=-1.
 var last_squall_azimuth=0.
+const SEA_BOUNCE_AIM = Vector3(-.401,.318,-.21)
+const SEA_BOUNCE_COLOR = Color("a8d8f8")
+const FLASH_COLOR = Color("d6e4ff")
 var env=Environment.new()
 var sky_material=ShaderMaterial.new()
 var sun=DirectionalLight3D.new()
@@ -79,11 +82,11 @@ func _ready():
  add_child(sun)
  fill.light_cull_mask=1
  fill.shadow_enabled=false
- fill.light_color=Color("a8d8f8")
+ fill.light_color=SEA_BOUNCE_COLOR
  fill.light_energy=.383
  fill.name="Sea bounce"
  add_child(fill)
- fill.look_at(Vector3(-.401,.318,-.21))
+ fill.look_at(fill.global_position + SEA_BOUNCE_AIM)
 func setup(id:int,weather:float,water:ShaderMaterial):
  sea_mat=water
  if time_id!=id:
@@ -146,6 +149,15 @@ func storm_light(t:float,cover:float,flash:float,az:float):
     mat.set_shader_parameter("squall_azimuth",az)
   if cloud_tick:
    last_squall_frame=cloud_frame
+  # Use the same source direction as the luminous patch, so sheet lightning
+  # actually changes which side of the sails and fittings catches the light.
+  # Reuse the existing unshadowed fill: no extra light or shadow pass.
+  if flash_changed or azimuth_changed:
+   var source:=Vector3(.974*sin(az),.225,-.974*cos(az)).normalized()
+   var w:=smoothstep(0.,.25,lightning)
+   var aim:=SEA_BOUNCE_AIM.normalized().slerp(-source,w)
+   fill.look_at(fill.global_position+aim,Vector3.UP)
+   fill.light_color=SEA_BOUNCE_COLOR.lerp(FLASH_COLOR,w)
   last_flash=lightning
   last_squall_azimuth=az
  # Preserve Kraken's weather-adaptive sea bounce; lightning adds to it.
