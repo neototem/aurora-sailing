@@ -99,7 +99,23 @@ void vertex(){
     VERTEX = sample_p.xyz;
     if (IN_SHADOW_PASS) {
         vec3 light_axis = vec3(MODELVIEW_MATRIX[0].z,MODELVIEW_MATRIX[1].z,MODELVIEW_MATRIX[2].z);
-        VERTEX -= light_axis*.093;
+        // Thin canvas rendered into soft sun cascades can sample its own
+        // back face. Offset the caster along the light ray (not the sheet
+        // normal), keeping its projected outline and the receiving rigging.
+        // Estimate local incidence from the loaded draft; avoid two complete
+        // flutter evaluations per vertex in every shadow cascade.
+        float u=uv.x,v=uv.y;
+        float reach=sail_type==0 ? 1. : 1.-v;
+        float pressure=cloth*belly*side*reach*PI;
+        vec3 along=mix(clew-tack,peak-throat,v);
+        vec3 rise=mix(throat-tack,peak-clew,u);
+        along.x+=pressure*cos(PI*u)*sin(PI*v);
+        rise.x+=pressure*sin(PI*u)*cos(PI*v);
+        vec3 patch_n=cross(along,rise);
+        float mu=clamp(abs(dot(patch_n,light_axis))/max(length(patch_n),.0001),.075,1.);
+        float penumbra=.072*sqrt(max(0.,1.-mu*mu))/mu;
+        float depth_bias=clamp(.090+penumbra,.093,.69);
+        VERTEX -= light_axis*depth_bias;
     } else {
         // Two forward samples resolve the tangent frame. At a triangular
         // head the chord vanishes, so fall back to the foot direction.
@@ -157,8 +173,12 @@ void fragment(){
     // use the mean thread coverage instead of a sparkling dashed line.
     float stitch_phase = fabric_m.y/.013;
     float stitch_lod = 1.-smoothstep(.16,.48,fwidth(stitch_phase));
-    float needle = .62+.36*stitch_lod*cos(TAU*stitch_phase);
-    float stitching = stripe(abs(seam_x)-.018,.0026,aa.x)*needle;
+    // Two separate laps stay area-correct when one pixel spans both
+    // rows. Stagger the needle holes so the close rows are not twins.
+    float wax = .62+.36*stitch_lod*cos(TAU*stitch_phase);
+    float return_wax = .62+.36*stitch_lod*cos(TAU*(stitch_phase+.46));
+    float stitching = stripe(seam_x+.018,.0026,aa.x)*wax
+                    + stripe(seam_x-.018,.0026,aa.x)*return_wax;
 
     float visible_seam = 1.-smoothstep(.39,.94,fwidth(panel));
     overlap *= visible_seam;
@@ -199,19 +219,39 @@ void fragment(){
     }
     // Small puckers along doubled seams and under the clew reinforcement.
     float y = fabric_m.y;
-    float pull = sin(16.*y+5.*uv.x+seed)+.38*sin(29.*y+12.*uv.x);
+    vec2 bends = vec2(16.*y+5.*uv.x+seed,29.*y+12.*uv.x);
+    vec2 bend_pass = 1.-smoothstep(vec2(.24),vec2(.52),fwidth(bends)/TAU);
+    float pull = dot(sin(bends)*bend_pass,vec2(1.,.38));
     float pucker = pull*(1.-smoothstep(.02,.184,abs(seam_x)))*visible_seam;
     float fine = sin(31.*edge.y/(.85+edge.x)+.4*pull);
     fine *= (1.-smoothstep(.1,1.9,radius))*(1.-smoothstep(.039,.11,px));
     // Bolt offsets change at seams, but never enter the mip gradients.
     vec2 metric=fabric_m*1.61+vec2(pucker*.007,fine*.005);
-    vec2 dx=dFdx(fabric_m*1.61),dy=dFdy(fabric_m*1.61);
+    vec2 dx=dFdx(metric),dy=dFdy(metric);
+    // This flax scan has ~248 warp and ~184 weft repeats per tile.
+    // Fade the unresolved carrier, not seams, coloured bolts or the mesh.
+    // Use projected derivatives rather than camera range: a nearby
+    // sail seen edge-on can already be well past Nyquist.
+    vec2 thread_rate=vec2(length(vec2(dx.x,dy.x))*248.,
+                          length(vec2(dx.y,dy.y))*184.);
+    float rate=max(thread_rate.x,thread_rate.y);
+    float unresolved=smoothstep(.34,.85,rate);
+    // A gentle prefilter covers the strong second harmonics in the yarn;
+    // keep the driver's anisotropic footprint in the grazing direction.
+    float guard=mix(1.,1.24,unresolved);
+    dx*=guard;
+    dy*=guard;
     float bolt_id=floor(panel);
     vec2 cut=fract(vec2(.367,.713)*(bolt_id+seed));
     vec2 fiber=metric+cut;
     float yarn=textureGrad(flax,fiber,dx,dy).g;
     float tooth=textureGrad(fuzz,fiber,dx,dy).r;
     vec2 slope=textureGrad(weave,fiber,dx,dy).xy*2.-1.;
+    // Small corrections retain resolved yarn and broad slubs. Mean values
+    // are measured from the linear albedo and roughness of these maps.
+    yarn=mix(yarn,.410,.19*unresolved);
+    tooth=mix(tooth,.718,.19*unresolved);
+    slope*=1.-.26*unresolved;
     float fleck=textureLod(fuzz,fabric_m*.152+seed,5.).r;
     float canvas=textureLod(flax,uv*vec2(1.29,1.97)+seed,6.).g;
     float dressing=sizing(fabric_m*vec2(1.58,.71)+seed);
