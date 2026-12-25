@@ -22,6 +22,8 @@ var dragging := false
 var _pitch_sea := 0.0
 var _course_lead := 0.0
 var _clearance := 0.0
+var level_horizon := false # deck comfort setting; retained between stations
+var _hull_follow := 1.0
 
 func _ready() -> void:
 	near = 0.067
@@ -41,6 +43,8 @@ func mouse(e: InputEvent) -> void:
 	if e is InputEventMouseButton:
 		if e.button_index == MOUSE_BUTTON_LEFT or e.button_index == MOUSE_BUTTON_RIGHT:
 			dragging = e.pressed
+		if e.pressed and e.button_index == MOUSE_BUTTON_MIDDLE and view != 0:
+			level_horizon = not level_horizon
 		if e.pressed and e.button_index == MOUSE_BUTTON_WHEEL_UP:
 			dolly(-e.factor)
 		elif e.pressed and e.button_index == MOUSE_BUTTON_WHEEL_DOWN:
@@ -67,6 +71,7 @@ func place(dt: float, ship: Node3D, nav, water: Callable) -> void:
 	roll = lerpf(roll, float(nav.attitude.z), _gain(4.0, dt))
 	_pitch_sea = lerpf(_pitch_sea, float(nav.attitude.y), _gain(5.3, dt))
 	base_height = lerpf(base_height, float(nav.attitude.x), _gain(2.4, dt))
+	_hull_follow = lerpf(_hull_follow,0.0 if level_horizon else 1.0,_gain(3.8,dt))
 	if view == 0:
 		_crane(dt, ship, nav, water)
 	else:
@@ -107,8 +112,11 @@ func _deck(ship: Node3D, nav) -> void:
 	var eye := ship.to_global(BOW_EYE if view == 1 else HELM_EYE)
 	# The feet follow the real deck rigidly, but a sailor stabilizes their gaze
 	# against high-frequency pitch and heel. Do not invent independent head bob.
-	var course := Basis(HORIZON, -float(nav.heading))
-	var vessel := course * Basis(Vector3.RIGHT, _pitch_sea * 0.64) * Basis(Vector3.BACK, roll * 0.36)
+	# At the wheel, the resting gaze looks a little into the turn.
+	# Suppress that lead when looking along a rail or using the spyglass.
+	var lead := _course_lead * (1.-smoothstep(.10,.72,absf(yaw))) * minf(distance_scale,1.)
+	var course := Basis(HORIZON, -float(nav.heading) - (lead if view == 2 else 0.))
+	var vessel := course * Basis(Vector3.RIGHT, _pitch_sea * 0.64 * _hull_follow) * Basis(Vector3.BACK, roll * 0.36 * _hull_follow)
 	var neck := Basis(HORIZON, -yaw) * Basis(Vector3.RIGHT, pitch - (0.165 if view == 1 else 0.233))
 	var pose := (vessel * neck).orthonormalized()
 	global_transform = Transform3D(pose, eye)

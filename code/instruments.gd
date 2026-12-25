@@ -197,6 +197,9 @@ class InstrumentFace extends Control:
 	# into the apparent wind: subtract the vessel velocity, then reverse.
 	# Screen space uses starboard +X and ahead -Y.
 	func _wind_from() -> Vector2:
+		var helm: Dictionary = state.get("helm", {})
+		if helm.has("wind_from"):
+			return helm.wind_from
 		var relative := float(state.wind_dir) - float(state.heading)
 		var breeze := float(state.wind)
 		return Vector2(-sin(relative) * breeze, cos(relative) * breeze - float(state.speed))
@@ -254,6 +257,33 @@ class InstrumentFace extends Control:
 				_key(x, y, pair[i], alpha, kw)
 			x -= 26.0
 
+	func _helm_strip(y: float, helm: Dictionary) -> void:
+		# Place all three lines directly below their corresponding numerals.
+		# Positive helm means starboard; carry angle and side in text as well.
+		var rud := float(helm.rudder)
+		var rtl := "прямо" if absf(rud) < .04 else (("праворуч" if rud > 0. else "ліворуч"))
+		var middle := Vector2(194, y + 34)
+		_stroke(middle-Vector2(32,0),middle+Vector2(32,0),Color(LIGHT,.55),1.)
+		_stroke(middle-Vector2(0,2),middle+Vector2(0,2),LIGHT,1.)
+		var mark := middle+Vector2(rud*32,0)
+		_stroke(mark-Vector2(0,3),mark+Vector2(0,3),GOLD,2.4)
+		_text(160, y + 54, "Кермо: " + rtl, 13, LIGHT, false, 0, true)
+		var angle := float(helm.angle)
+		var side_name := "праворуч" if angle > 0. else "ліворуч"
+		var degree := roundi(absf(rad_to_deg(angle)))
+		var direction := "%d° · %s" % [degree,side_name] if degree > 3 and degree < 177 else ("У ніс" if degree <= 3 else "У корму")
+		_text(299, y + 48, direction, 15, LIGHT, false, 0, true)
+		var label := "Наповнені"
+		if float(helm.canvas) < .045:
+			label = "Прибрані"
+		elif absf(angle) < .49 and float(helm.load) < .78:
+			label = "Заполіскують"
+		elif bool(helm.backed):
+			label = "Гік переходить"
+		elif float(helm.load) < .76:
+			label = "Набирають вітер"
+		_text(480, y + 48, label, 15, GOLD if label == "Заполіскують" else LIGHT, false, 0, true)
+
 	func _instruments() -> void:
 		draw_set_transform(Vector2(0, size.y), -PI * 0.5)
 		draw_texture_rect(bottom_gradient, Rect2(0, 0, 158, size.x), false)
@@ -263,7 +293,10 @@ class InstrumentFace extends Control:
 		_compass(Vector2(83, y), wind_from)
 		_reading(160, y, "ХІД", _format(float(state.speed) * 1.9438445), "вуз.")
 		_reading(299, y, "ВИМПЕЛЬНИЙ ВІТЕР", _format(wind_from.length()), "м/с")
-		_reading(480, y, "ВІТРИЛА", str(roundi(state.trim * 100.0)), "%")
+		var helm: Dictionary = state.get("helm", {})
+		_reading(480, y, "ВІТРИЛА", str(roundi(float(helm.get("canvas",state.trim)) * 100.0)), "%")
+		if not helm.is_empty():
+			_helm_strip(y,helm)
 		_shortcuts(_seconds())
 
 	func _emblem(origin: Vector2) -> void:
@@ -333,6 +366,7 @@ class InstrumentFace extends Control:
 		_text(MARGIN + 363, y + 666, "Прилади", 16)
 		_text(MARGIN, y + 701, "Затисни ліву кнопку миші й потягни для огляду.", 16, LIGHT)
 		_text(MARGIN, y + 729, "Обертай коліщатко, щоб змінити відстань.", 16, LIGHT)
+		_text(MARGIN, y + 757, "Натисни коліщатко на палубі, щоб вирівняти горизонт.", 15, LIGHT)
 		var quit_rect := Rect2(MARGIN, y + 777, INNER, 51)
 		zones["quit"] = quit_rect
 		if ITEMS[choice] == "quit":
