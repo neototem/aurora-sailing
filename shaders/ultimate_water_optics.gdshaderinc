@@ -1,5 +1,6 @@
 #ifndef AURORA_WATER_OPTICS
 #define AURORA_WATER_OPTICS
+#define AURORA_WATER_OPTICS_LIT
 
 // Linear radiance throughout. Distances are metres, +Y is up. The ocean
 // remains opaque: no screen read, extra camera, seabed or refraction pass.
@@ -8,14 +9,30 @@
 // Broad, world-anchored water parcels, not screen- or boat-locked noise.
 // This can be evaluated in vertex() and interpolated. Wake aeration is the
 // existing *subsurface* envelope, not the white-film coverage.
-float aurora_suspended_matter(vec2 world_xz, float storminess, float aeration) {
-    vec2 q = world_xz;
-    float meander = sin(dot(q, vec2(0.018, -0.012)) + 1.7);
-    float parcel = 0.5 + 0.30 * sin(dot(q, vec2(0.047, 0.023)) + 1.14 * meander)
-                       + 0.20 * sin(dot(q, vec2(-0.019, 0.057)) - 1.63 * meander);
+float aurora_parcel_loading(vec3 phases, float storminess, float aeration) {
+    float meander = sin(phases.x + 1.7);
+    float parcel = 0.5 + 0.30 * sin(phases.y + 1.14 * meander)
+                       + 0.20 * sin(phases.z - 1.63 * meander);
     float rough = smoothstep(0.0, 1.0, storminess);
     float water_mass = mix(0.026, 0.21, parcel) + rough * (0.27 + 0.16 * parcel);
     return clamp(water_mass + 0.37 * clamp(aeration, 0.0, 1.0), 0.0, 1.0);
+}
+
+// Original/metre-coordinate form for scenes without floating origin.
+float aurora_suspended_matter(vec2 world_xz, float storminess, float aeration) {
+    vec3 phase = vec3(dot(world_xz,vec2(0.018,-0.012)),dot(world_xz,vec2(0.047,0.023)),
+                      dot(world_xz,vec2(-0.019,0.057)));
+    return aurora_parcel_loading(phase,storminess,aeration);
+}
+
+// Reconciled ocean's detail_origin is the cumulative world shift modulo
+// 10,000 m. Integer spatial harmonics preserve the parcel through both a
+// 1 km origin shift and the 10 km wrap. No large single-precision position.
+float aurora_suspended_matter_rebased(vec2 local_xz, vec2 origin_mod_10km,
+                                      float storminess, float aeration) {
+    vec2 q = (local_xz + origin_mod_10km)*(6.28318530718/10000.0);
+    return aurora_parcel_loading(vec3(dot(q,vec2(29.0,-19.0)),dot(q,vec2(75.0,37.0)),
+                                      dot(q,vec2(-30.0,91.0))),storminess,aeration);
 }
 
 // Broad-band effective extinction, m^-1. Red water absorption dominates in
@@ -47,12 +64,20 @@ vec3 aurora_submerged_contrast(float depth_m, float exit_m, float sun_y, float s
     return trans * mix(0.43, 1.0, day) * mix(1.0, 0.65, overcast);
 }
 
+// The offscreen fish atlas stores DAY pigment, not emitted radiance. Under
+// moonlight reduce its recovered contrast before foam/specular/glare are mixed.
+vec3 aurora_submerged_contrast_lit(float depth_m, float exit_m, float key_y,
+        float storminess, float particles, float night_amount) {
+    return aurora_submerged_contrast(depth_m,exit_m,key_y,storminess,particles)
+        * mix(vec3(1.0),vec3(0.010,0.021,0.041),clamp(night_amount,0.0,1.0));
+}
+
 // Homogeneous thin-layer solution: L_out = L_below*T + S*(1-T).
 // The incoming deep body term retains the existing moving crest lighting;
 // the local saturated scatter source is b/sigma times available daylight.
 // Supply *only* body radiance, before sky, mirror, glint, foam and haze.
-vec3 aurora_water_body(vec3 body, float NoV, float NoL, float sun_y,
-                       float storminess, float particles, float near_weight) {
+vec3 aurora_water_body_lit(vec3 body, float NoV, float NoL, float sun_y,
+                       float storminess, float particles, float near_weight, float night_amount) {
     float near_mix = clamp(near_weight, 0.0, 1.0);
     if (near_mix <= 0.0) { return body; }
     float p = clamp(particles, 0.0, 1.0);
@@ -69,7 +94,16 @@ vec3 aurora_water_body(vec3 body, float NoV, float NoL, float sun_y,
     vec3 direct = mix(vec3(0.22,0.112,0.055), vec3(0.20,0.20,0.17), day);
     direct *= day * (1.0-rough) * clamp(NoL,0.0,1.0);
     vec3 source = (diffuse + direct) * back_scatter / sigma;
+    // The host has ALREADY graded incoming body radiance for night. Scale
+    // only new optical in-scatter, never the host's sky, lamps or water twice.
+    source *= mix(vec3(1.0),vec3(0.031,0.056,0.083),clamp(night_amount,0.0,1.0));
     return mix(body, body * trans + source * (vec3(1.0)-trans), near_mix);
+}
+
+// Stable daytime API, including the original verified A/B captures.
+vec3 aurora_water_body(vec3 body, float NoV, float NoL, float sun_y,
+                       float storminess, float particles, float near_weight) {
+    return aurora_water_body_lit(body,NoV,NoL,sun_y,storminess,particles,near_weight,0.0);
 }
 
 #endif
