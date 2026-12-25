@@ -8,14 +8,17 @@ const CASES := [
     "low sun and overcast reduce contrast", "actual exit length matters",
     "opaque reflection pipeline owns the interface", "surface parcels vary",
     "storm and wake increase loading", "body is unchanged outside near field",
-    "surface lighting and entrainment change body", "particulate is bounded"
+    "surface lighting and entrainment change body", "particulate is bounded",
+    "float-origin shift preserves loading", "10 km wrap preserves loading",
+    "moonlight suppresses day atlas", "night veil respects unlit water",
+    "day compatibility is exact"
 ]
 const PROBE := """
 shader_type canvas_item;
 render_mode unshaded;
 #include "res://shaders/ultimate_water_optics.gdshaderinc"
 void fragment() {
-    int i = int(min(floor(UV.x*12.0), 11.0));
+    int i = int(min(floor(UV.x*17.0), 16.0));
     vec3 a = aurora_submerged_contrast(1.2,1.5,0.8,0.0,0.12);
     vec3 body = vec3(0.002,0.045,0.072);
     float p = aurora_suspended_matter(vec2(0.0,0.0),0.0,0.0);
@@ -37,6 +40,16 @@ void fragment() {
                       distance(b,aurora_water_body(body,0.75,0.62,0.8,0.0,0.8,1.0))>0.013; }
     if (i==11) { ok = p==aurora_suspended_matter(vec2(0.0),-1.0,-1.0) &&
                       aurora_suspended_matter(vec2(0.0),3.0,4000.0)<=1.0; }
+    vec2 local=vec2(122.5,-301.0);
+    float pre=aurora_suspended_matter_rebased(local,vec2(9000.0,0.0),0.53,0.28);
+    if (i==12) { ok = abs(pre-aurora_suspended_matter_rebased(local+vec2(1000.0,-1000.0),vec2(8000.0,1000.0),0.53,0.28))<0.00015; }
+    if (i==13) { ok = abs(pre-aurora_suspended_matter_rebased(local-vec2(1000.0,0.0),vec2(0.0),0.53,0.28))<0.00015; }
+    if (i==14) { ok = all(lessThan(aurora_submerged_contrast_lit(1.2,1.5,0.8,0.0,0.12,1.0),a*0.045)); }
+    if (i==15) { vec3 dark_day=aurora_water_body_lit(vec3(0.0),0.6,0.7,0.63,0.45,0.39,1.0,0.0);
+                 vec3 dark_night=aurora_water_body_lit(vec3(0.0),0.6,0.7,0.63,0.45,0.39,1.0,1.0);
+                 ok=all(lessThan(dark_night,dark_day*0.085)) && all(greaterThan(dark_night,vec3(0.0))); }
+    if (i==16) { ok=all(equal(b,aurora_water_body_lit(body,0.75,0.62,0.8,0.0,p,1.0,0.0))) &&
+                     all(equal(a,aurora_submerged_contrast_lit(1.2,1.5,0.8,0.0,0.12,0.0))); }
     COLOR=ok ? vec4(0.0,1.0,0.0,1.0) : vec4(1.0,0.0,0.0,1.0);
 }
 """
@@ -45,7 +58,7 @@ func _initialize() -> void:
 
 func _run() -> void:
     var vp := SubViewport.new()
-    vp.size = Vector2i(120, 12)
+    vp.size = Vector2i(170, 12)
     vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
     root.add_child(vp)
     var bar := ColorRect.new()
