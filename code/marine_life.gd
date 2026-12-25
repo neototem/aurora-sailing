@@ -3,8 +3,8 @@ extends Node3D
 ## Their opaque geometry lives in a small independent world. The ocean shader
 ## samples its coverage ONLY in transmission, behind reflections and breakers.
 const SWIMMERS := 28
-const SPAN := 11.5
-const ATLAS_SIZES := [192, 320, 448]
+const SPAN := 9.75
+const ATLAS_SIZES := [192, 320, 544]
 const ATLAS_HZ := [12., 19., 26.]
 const LIVE_SECONDS := 51.
 var capture := SubViewport.new()
@@ -27,6 +27,7 @@ var groups := PackedVector2Array()
 var phase := PackedFloat32Array()
 var sizes := PackedFloat32Array()
 var water_mat: ShaderMaterial
+var last_region:=Vector4.ZERO
 
 func _ready() -> void:
  name="Shoal"
@@ -58,6 +59,18 @@ func _ready() -> void:
 
 func step(nav,water,_camera,quality:int) -> void:
  update_school(nav.time,nav.pos,nav.fwd,nav.speed,nav.storm,quality,water.mat)
+
+## Called alongside water.translate_domain in main's kilometre rebase. The
+## atlas is local by construction; do not move meshes or restart tail phase.
+func translate_domain(shift:Vector2) -> void:
+ if sequence<0: return
+ anchor-=shift
+ center-=shift
+ if water_mat!=null and last_region.z>0.:
+  # The last rendered atlas may be a fraction of a step behind the simulation.
+  # Translate its recorded centre, not the next, still-unrendered pose.
+  last_region.x-=shift.x;last_region.y-=shift.y
+  water_mat.set_shader_parameter("marine_region",last_region)
 
 func begin(t:float, boat:Vector2, fwd:Vector2) -> void:
  sequence+=1
@@ -153,7 +166,8 @@ func update_school(t:float,boat:Vector2,fwd:Vector2,speed:float,storm:float,
   pose=pose.scaled(Vector3.ONE*sizes[i])
   school.set_instance_transform(i,Transform3D(pose,Vector3(offset.x,.14*sin(p+age*.48),offset.y)))
  skin.set_shader_parameter("school_clock",t)
- water_mat.set_shader_parameter("marine_region",Vector4(center.x,center.y,SPAN,depth))
+ last_region=Vector4(center.x,center.y,SPAN,depth)
+ water_mat.set_shader_parameter("marine_region",last_region)
  water_mat.set_shader_parameter("marine_visibility",visibility)
  capture.render_target_update_mode=SubViewport.UPDATE_ONCE
 
