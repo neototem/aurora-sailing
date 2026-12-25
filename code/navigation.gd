@@ -5,6 +5,12 @@ const WAVE_HEIGHT = [.274, 1.0, 2.34]
 const AIR_SPEED = [3.48, 10.67, 20.6]
 const BASIS_FREQ = Vector3(3.8, 2.83, 1.94)
 const DAMPING = Vector3(.83, .70, .54)
+# A progressive righting arm for this ballasted displacement hull. Linear
+# metacentric stiffness dominates small heel; immersed topsides and the
+# increasing ballast lever arm add cubic stiffness at moderate heel.
+# This game models the pre-capsize regime, not loss of positive stability.
+const ROLL_RIGHTING_CUBIC := 1.45 # radians^-2
+const ROLL_QUADRATIC_DRAG := .72 # hydrodynamic damping, scaled by roll rate
 # The nine waterplane probes: bow, stern, centre and three port/starboard pairs.
 const BOW := 8.63
 const STERN := 7.97
@@ -135,6 +141,15 @@ func advance(dt:float, turn:float, sheet:float) -> void:
 	pos += velocity*dt
 	miles += dt*velocity.length()/1852.
 
+func _equilibrium_roll(load_angle:float) -> float:
+	# Solve load = theta + c*theta^3 at initial immersion. This avoids a
+	# sudden snap to an exaggerated wave slope when weather is selected.
+	var theta := load_angle / (1. + .5 * absf(load_angle))
+	for i in 5:
+		var theta2 := theta * theta
+		theta -= (theta * (1. + ROLL_RIGHTING_CUBIC * theta2) - load_angle) / (1. + 3. * ROLL_RIGHTING_CUBIC * theta2)
+	return theta
+
 func buoyancy(dt:float, water:Callable) -> void:
 	var v := pos+fwd*BOW
 	var bow:float = water.call(v.x,v.y)
@@ -163,9 +178,10 @@ func buoyancy(dt:float, water:Callable) -> void:
 	var pitch := atan(slope)
 	var roll := atan((beam_moment/BEAM_VARIANCE)*cos(pitch))
 	var turn_heel := atan(speed*yaw_rate/9.81)
-	var level := Vector3(height-LONG_MEAN*slope,pitch,roll+_heel+turn_heel)
+	var roll_load := roll + _heel + turn_heel
+	var level := Vector3(height-LONG_MEAN*slope,pitch,roll_load)
 	if first:
-		attitude = level
+		attitude = Vector3(level.x,level.y,_equilibrium_roll(roll_load))
 		motion = Vector3.ZERO
 		depth_at_stem = bow-attitude.x-BOW*sin(attitude.y)
 		impact = 0.
@@ -175,7 +191,17 @@ func buoyancy(dt:float, water:Callable) -> void:
 	# Stable implicit spring for heave, pitch and roll (different periods
 	# and damping); it does not gain energy after a dropped frame.
 	var k := BASIS_FREQ*BASIS_FREQ
+	var roll_rate := motion.z
+	var theta := attitude.z
+	var theta2 := theta * theta
+	var restoring := theta * (1. + ROLL_RIGHTING_CUBIC * theta2)
+	var stiffness := 1. + 3. * ROLL_RIGHTING_CUBIC * theta2
+	var drag := 2. * DAMPING.z * BASIS_FREQ.z + ROLL_QUADRATIC_DRAG * absf(roll_rate)
 	motion = (motion+dt*k*(level-attitude))/(Vector3.ONE+dt*(2.*DAMPING*BASIS_FREQ+dt*k))
+	# Linearize the progressive righting arm about the current angle and
+	# include its tangent stiffness in the implicit step. No angle clamp,
+	# pose reset, or discontinuous torque at a chosen heel threshold.
+	motion.z = (roll_rate + dt * k.z * (roll_load - restoring)) / (1. + dt * (drag + dt * k.z * stiffness))
 	attitude += dt*motion
 	var immersion := bow-attitude.x-BOW*sin(attitude.y)
 	var entry_rate := (immersion-depth_at_stem)/dt

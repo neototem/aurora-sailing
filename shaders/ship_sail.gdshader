@@ -70,19 +70,22 @@ void vertex(){
     // Extra samples close to the boom resolve the gathered reef folds.
     vec2 uv = UV;
     if (sail_type == 0) uv.y *= mix(.37+.63*uv.y,1.,smoothstep(.48,.96,cloth));
-    vec3 p = sail_point(uv);
-    vec2 q = vec2(uv.x,min(.998,uv.y));
-    vec3 du = sail_point(q+vec2(.0015,0.))-sail_point(q-vec2(.0015,0.));
-    vec3 dv = sail_point(q+vec2(0.,.0015))-sail_point(q-vec2(0.,.0015));
-    NORMAL = normalize(cross(du,dv));
-    TANGENT = normalize(du);
-    BINORMAL = normalize(cross(NORMAL,TANGENT));
-    VERTEX = p;
-    // A two-sided sheet casts in both directions. Push only the shadow
-    // sample behind it so the sun can transmit without self-shadow acne.
+    VERTEX = sail_point(uv);
+    // Skip cloth tangent reconstruction for all shadow cascades.
     if (IN_SHADOW_PASS) {
         vec3 light_axis = vec3(MODELVIEW_MATRIX[0].z,MODELVIEW_MATRIX[1].z,MODELVIEW_MATRIX[2].z);
-        VERTEX -= light_axis*mix(.069,.024,abs(dot(light_axis,NORMAL)));
+        // A two-sided sheet must cast onto the deck without occluding its
+        // transmitted light. Bias the shadow sample away from the sun.
+        VERTEX -= light_axis*.093;
+    } else {
+        vec2 q = vec2(uv.x,min(.977,uv.y));
+        vec3 du = sail_point(q+vec2(.002,0.))-sail_point(q-vec2(.002,0.));
+        vec3 dv = sail_point(q+vec2(0.,.002))-sail_point(q-vec2(0.,.002));
+        if (length(du)<.000004) du = clew-tack;
+        vec3 n = cross(du,dv);
+        NORMAL = length(n) > 1e-7 ? normalize(n) : vec3(-1.,0.,0.);
+        TANGENT = normalize(du);
+        BINORMAL = normalize(cross(NORMAL,TANGENT));
     }
     float chord = mix(distance(tack,clew),distance(throat,peak),uv.y);
     fabric_m = vec2(chord*uv.x,distance(tack,throat)*uv.y);
@@ -151,7 +154,7 @@ void fragment(){
     float tooth = texture(fuzz,fiber).r;
     float fleck = texture(fuzz,fabric_m*.152+seed).r;
     float canvas = texture(flax,uv*vec2(1.29,1.97)+seed).g;
-    float tone = 1.+.498*(yarn-.404)+.406*(canvas-.404)+.132*(tooth-.716);
+    float tone = 1.+.554*(yarn-.404)+.576*(canvas-.404)+.166*(tooth-.716);
     tone *= .984+.034*sin(floor(panel)*37.12+seed);
     float chafe = (1.-smoothstep(.0,.34,hem))+.49*salt_line+.91*reef_bundle;
     float stain = clamp(chafe*(.14+.76*abs(fleck-.71)),0.,.51);
@@ -173,7 +176,7 @@ void fragment(){
     // Treat doubled seams, stacked corner patches and reefed folds as
     // extra optical depth; nettles and metal cringles are nearly opaque.
     float plies = 1.+1.15*thick+.55*reef_bundle+.30*damp;
-    transmission = pow(vec3(.66,.55,.40),vec3(plies))
+    transmission = pow(vec3(.60,.49,.35),vec3(plies))
                    *(1.-.75*clamp(eye+tail,0.,1.));
 }
 
@@ -187,6 +190,9 @@ void light(){
     vec3 path_t = mix(transmission,transmission*transmission,grazing*grazing);
     float forward_scatter = pow(max(0.,dot(-VIEW,LIGHT)),4.);
     float wrap = .07*grazing*grazing;
-    vec3 irradiance = (front+wrap) + path_t*back*(.74+.36*forward_scatter);
-    DIFFUSE_LIGHT += LIGHT_COLOR*ATTENUATION*irradiance/PI;
+    // Rough linen scatters a little transmitted sunlight around narrow
+    // running-rig shadows; leave direct face lighting fully shadowed.
+    float transmit_shadow = LIGHT_IS_DIRECTIONAL ? mix(ATTENUATION,1.,.52) : ATTENUATION;
+    vec3 scatter = path_t*back*(.74+.36*forward_scatter);
+    DIFFUSE_LIGHT += LIGHT_COLOR*((front+wrap)*ATTENUATION+scatter*transmit_shadow)/PI;
 }
