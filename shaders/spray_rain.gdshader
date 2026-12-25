@@ -27,7 +27,9 @@ void vertex() {
 	vec3 tangent = (VIEW_MATRIX*vec4(velocity,0.0)).xyz;
 	float dist = length(delta);
 	float pixel = max(0.00001,-v.z*2.0/(PROJECTION_MATRIX[1][1]*VIEWPORT_SIZE.y));
-	float width = max(mix(0.0028,0.0065,seed.w),1.32*pixel);
+	// A two-pixel footprint avoids disjoint streaks through temporal/MSAA
+	// reconstruction; opacity compensates for the wider footprint.
+	float width = max(mix(0.0028,0.0065,seed.w),2.36*pixel);
 	vec2 axis=tangent.xy/max(length(tangent.xy),0.0001);
 	if(dot(axis,axis)<0.01){ axis=vec2(0.0,1.0); }
 	// Cores vary on a larger scale than the periodic volume; they drift
@@ -37,9 +39,9 @@ void vertex() {
 	strength = (0.44+0.56*smoothstep(-0.88,0.70,lane)) * smoothstep(0.85,2.85,dist);
 	strength *= (1.0-smoothstep(12.0,21.2,dist))*(1.0-smoothstep(10.2,14.8,abs(delta.y)));
 	strength *= smoothstep(0.29,1.48,-v.z)*smoothstep(0.0,64.0,budget-float(INSTANCE_ID));
-	strength *= (0.11+0.18*seed.w)*min(1.0,0.008/width)*mix(0.63,1.0,storm);
+	strength *= (0.078+0.13*seed.w)*min(1.0,0.011/width)*mix(0.63,1.0,storm);
 	if(strength<0.0008){ width=0.0; tangent=vec3(0.0); }
-	v += tangent*(UV.y-0.5)*mix(0.008,0.021,seed.w);
+	v += tangent*(UV.y-0.5)*mix(0.009,0.016,seed.w);
 	v.xy += vec2(axis.y,-axis.x)*(UV.x-0.5)*width;
 	VERTEX=v;
 	float light=pow(max(dot(delta/max(dist,0.001),to_sun),0.0),9.0);

@@ -1,8 +1,9 @@
 extends Camera3D
 ## Three physical stations, one view: an inertial crane, bow, and helm.
 ## Do not tween the eye between stations: that path cuts through the hull.
-const BOW_EYE := Vector3(0.662, 4.196, -8.13)
-const HELM_EYE := Vector3(0.341, 4.469, 9.291)
+# Match the revised watertight bow and turned helm geometry.
+const BOW_EYE := Vector3(0.592, 4.041, -8.414)
+const HELM_EYE := Vector3(0.293, 4.345, 9.68)
 const CRANE_BEARING := 0.913
 const HORIZON := Vector3.UP
 
@@ -101,13 +102,13 @@ func _deck(ship: Node3D, nav) -> void:
 	near = 0.054
 	# Wheel zooms the lens rather than translating the eye through deck fittings.
 	# Linear focal length ratios correspond to tan(FOV/2), not degrees.
-	var base_fov := 66.0 if view == 1 else 64.4
+	var base_fov := 66.0 if view == 1 else 66.3
 	fov = rad_to_deg(2.0 * atan(tan(deg_to_rad(base_fov) * 0.5) * distance_scale))
 	var eye := ship.to_global(BOW_EYE if view == 1 else HELM_EYE)
 	# The feet follow the real deck rigidly, but a sailor stabilizes their gaze
 	# against high-frequency pitch and heel. Do not invent independent head bob.
 	var course := Basis(HORIZON, -float(nav.heading))
 	var vessel := course * Basis(Vector3.RIGHT, _pitch_sea * 0.64) * Basis(Vector3.BACK, roll * 0.36)
-	var neck := Basis(HORIZON, -yaw) * Basis(Vector3.RIGHT, pitch - (0.165 if view == 1 else 0.174))
+	var neck := Basis(HORIZON, -yaw) * Basis(Vector3.RIGHT, pitch - (0.165 if view == 1 else 0.233))
 	var pose := (vessel * neck).orthonormalized()
 	global_transform = Transform3D(pose, eye)
