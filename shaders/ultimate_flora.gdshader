@@ -78,13 +78,18 @@ void vertex(){
 }
 void fragment(){
  float age=clamp(COLOR.g*.76+pigment*.24,0.,1.);
- vec3 olive=mix(vec3(.105,.098,.027),vec3(.29,.152,.039),age);
- vec3 tip=mix(vec3(.25,.224,.051),vec3(.47,.28,.072),age);
+ vec3 olive=mix(vec3(.064,.095,.020),vec3(.215,.12,.032),age);
+ vec3 tip=mix(vec3(.19,.235,.048),vec3(.39,.249,.059),age);
  bool blade=COLOR.r>.25 && COLOR.r<.75;
  float mid=exp(-abs(UV.x-.5)*24.);
  float lateral=abs(UV.x-.5)*2.;
  float veins=.5+.5*cos(39.*UV.y-7.*lateral);
- float pattern=blade?(.10+.44*UV.y+.31*mid+.065*veins*(1.-lateral)):.20;
+ float pattern=blade?(.09+.36*UV.y+.38*mid+.15*veins*(1.-lateral)):.20;
+ // Small scattered cryptostomata tint the blade without punching alpha holes.
+ vec2 cell=floor(UV*vec2(5.,17.));
+ float seed=fract(sin(dot(cell,vec2(27.71,54.17))+age)*394.31);
+ vec2 spot=fract(UV*vec2(5.,17.))-.5;
+ if(blade) pattern-=.15*step(.78,seed)*(1.-smoothstep(.06,.19,length(spot)));
  // Glassy rounded bladders differ from fibrous stipes and folded blades.
  if(COLOR.r>.75) pattern=.72+.20*COLOR.b;
  ALBEDO=mix(olive,tip,pattern)*mix(1.03,.83,submerged)*mix(.87,1.03,COLOR.b);

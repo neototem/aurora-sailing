@@ -81,7 +81,7 @@ func populate(cell:Vector2i) -> Array:
 	var start:=cell==Vector2i(0,-1)
 	if not start and rng.randf()>.37:return []
 	var center:=Vector2(cell)*CELL+Vector2(rng.randf_range(12.,42.),rng.randf_range(12.,42.))
-	if start:center=Vector2(10.1,-8.2)
+	if start:center=Vector2(14.4,-8.5)
 	var axis:=Vector2(-.26,-.97).rotated(rng.randf_range(-.70,.70))
 	var perp:=axis.orthogonal()
 	var sites: Array = []
@@ -269,8 +269,8 @@ class Morphology:
 			var side:=dir.cross(Vector3.UP)
 			var length_:=rng.randf_range(.29,.65)
 			var curve:=rng.randf_range(-.34,.34)
-			var depth:=rng.randf_range(-.090,.022)
-			var root:=Vector3(rng.randf_range(-.045,.045),-.035,rng.randf_range(-.035,.035))
+			var depth:=rng.randf_range(-.077,.024)
+			var root:=Vector3(rng.randf_range(-.045,.045),-.025,rng.randf_range(-.035,.035))
 			var path: Array=[]
 			var count:=6
 			for j in range(count+1):
@@ -292,6 +292,13 @@ class Morphology:
 				var w1:=rng.randf_range(.008,.017)
 				blade(node,(branch+.65*dir).normalized(),len1,w1,age)
 				blade(tip,(branch-.46*dir).normalized(),len1*.81,w1*.89,age)
+				# The upper lateral shoots are crowded with young, shorter blades;
+				# keep juvenile leaves slender instead of scaling the whole frond.
+				if (j+k)%3!=0:
+					var collar:Vector3=path[j].lerp(tip,.29)+Vector3.UP*.002
+					blade(collar,(branch+dir*1.8).normalized(),len1*.63,w1*.72,age*.76)
+					if j%3==1:
+						blade(tip,(branch+dir*.96).normalized(),len1*.47,w1*.57,age*.68)
 				if j%2==0:
 					var neck:=tip+Vector3.UP*.012+dir*.006
 					if not coarse:tube([tip,neck],.0027,age)
