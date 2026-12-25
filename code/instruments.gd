@@ -1,0 +1,334 @@
+extends CanvasLayer
+
+## The ship and horizon stay unobstructed. The menu is composited after the
+## camera pass, so changing render resolution never resamples the instruments.
+signal command(action: String)
+
+var _face: InstrumentFace
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	layer = 20
+	_face = InstrumentFace.new()
+	add_child(_face)
+	_face.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_face.request.connect(func(key: String) -> void: command.emit(key))
+
+func display_state(state: Dictionary) -> void:
+	_face.display(state)
+
+
+class InstrumentFace extends Control:
+	signal request(action: String)
+
+	const REGULAR := preload("res://art/NotoSans.ttf")
+	const BOLD := preload("res://art/NotoSansBold.ttf")
+	const BONE := Color("fff9e9")
+	const GOLD := Color("ffd18c")
+	const LIGHT := Color("bcced0")
+	const EDGE := Color(0.69, 0.82, 0.83, 0.23)
+	const DARK := Color("0b202d")
+	const OCEAN := ["Легкий вітер", "Свіжий вітер", "Шторм"]
+	const LIGHTING := ["Світанок", "День", "Захід сонця"]
+	const CAMERAS := ["Зовнішня", "З носа", "Від штурвала"]
+	const QUALITY := ["Економна", "Збалансована", "Висока"]
+	const ITEMS := ["resume", "weather0", "weather1", "weather2", "light", "camera",
+		"quality", "mute", "fullscreen", "reset", "quit"]
+	const PANEL_WIDTH := 570.0
+	const MARGIN := 43.0
+	const INNER := PANEL_WIDTH - MARGIN * 2.0
+
+	var state: Dictionary = {}
+	var menu := false
+	var ready_at := 0.0
+	var hint_until := 0.0
+	var message := ""
+	var message_at := -30.0
+	var zones := {}
+	var choice := 0
+	var held := -1
+	var bottom_gradient: GradientTexture1D
+	var side_gradient: GradientTexture1D
+
+	func _ready() -> void:
+		mouse_filter = MOUSE_FILTER_IGNORE
+		bottom_gradient = _gradient(Color(0.009, 0.031, 0.052, 0.63))
+		side_gradient = _gradient(Color(0.008, 0.026, 0.051, 0.59))
+
+	func _gradient(c: Color) -> GradientTexture1D:
+		var g := Gradient.new()
+		g.set_color(0, c)
+		g.set_color(1, Color(c, 0.0))
+		g.add_point(0.42, Color(c, c.a * 0.45))
+		var tex := GradientTexture1D.new()
+		tex.gradient = g
+		return tex
+
+	func _seconds() -> float:
+		return Time.get_ticks_msec() / 1000.0
+
+	func display(next: Dictionary) -> void:
+		var now := _seconds()
+		var show_menu := bool(next.paused)
+		if state.is_empty():
+			ready_at = now
+			hint_until = now + 11.0
+		elif not show_menu and not menu and not next.hidden:
+			var msg := ""
+			if state.weather != next.weather:
+				msg = OCEAN[next.weather]
+			elif state.light != next.light:
+				msg = LIGHTING[next.light]
+			elif state.camera != next.camera:
+				msg = "Камера  ·  " + CAMERAS[next.camera]
+			elif state.quality != next.quality:
+				msg = "Графіка  ·  " + QUALITY[next.quality]
+			elif state.muted != next.muted:
+				msg = "Звук вимкнено" if next.muted else "Звук увімкнено"
+			if not msg.is_empty():
+				message = msg
+				message_at = now
+		if menu != show_menu:
+			menu = show_menu
+			mouse_filter = MOUSE_FILTER_STOP if menu else MOUSE_FILTER_IGNORE
+			mouse_default_cursor_shape = CURSOR_ARROW
+			held = -1
+			choice = 0
+			zones.clear()
+			message_at = -30.0
+			if not menu:
+				hint_until = now + 5.0
+		# Keep a snapshot even if the simulation reuses its dictionary.
+		state = next.duplicate()
+		visible = menu or not state.hidden
+		if visible:
+			queue_redraw()
+
+	func _area(i: int) -> Rect2:
+		return zones.get(ITEMS[i], Rect2())
+
+	func _item_at(p: Vector2) -> int:
+		for i in ITEMS.size():
+			if _area(i).has_point(p):
+				return i
+		return -1
+
+	func _gui_input(e: InputEvent) -> void:
+		if not menu:
+			return
+		if e is InputEventMouseMotion:
+			var i := _item_at(e.position)
+			if i >= 0:
+				choice = i
+			mouse_default_cursor_shape = CURSOR_POINTING_HAND if i >= 0 else CURSOR_ARROW
+			queue_redraw()
+		if e is InputEventMouseButton and e.button_index == MOUSE_BUTTON_LEFT:
+			var target := _item_at(e.position)
+			if e.pressed:
+				held = target
+				if target >= 0:
+					choice = target
+			else:
+				var hit := held
+				held = -1
+				if hit == target and hit >= 0:
+					request.emit(ITEMS[hit])
+			accept_event()
+			queue_redraw()
+
+	func _input(e: InputEvent) -> void:
+		if not menu or not (e is InputEventKey) or not e.pressed:
+			return
+		match e.keycode:
+			KEY_UP:
+				choice = 0 if choice >= 1 and choice <= 3 else posmod(choice - 1, ITEMS.size())
+				if choice == 3:
+					choice = 1 + int(state.weather)
+			KEY_DOWN:
+				if choice == 0:
+					choice = 1 + int(state.weather)
+				elif choice <= 3:
+					choice = 4
+				else:
+					choice = (choice + 1) % ITEMS.size()
+			KEY_RIGHT, KEY_LEFT:
+				if choice >= 1 and choice <= 3:
+					choice = 1 + posmod(choice - 1 + (1 if e.keycode == KEY_RIGHT else -1), 3)
+			KEY_SPACE, KEY_ENTER, KEY_KP_ENTER:
+				if not e.echo:
+					request.emit(ITEMS[choice])
+			_:
+				return
+		get_viewport().set_input_as_handled()
+		queue_redraw()
+
+	func _width(s: String, px: int, bold := false) -> float:
+		var font := BOLD if bold else REGULAR
+		return font.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x
+
+	# Text anchors are baseline positions. 0 = left, 0.5 = middle, 1 = right.
+	func _text(x: float, y: float, s: String, px: int, c: Color = BONE,
+			bold := false, anchor := 0.0, shadow := false) -> void:
+		var f := BOLD if bold else REGULAR
+		var p := Vector2(roundf(x - anchor * _width(s, px, bold)), roundf(y))
+		if shadow:
+			draw_string(f, p + Vector2(0, 2), s, HORIZONTAL_ALIGNMENT_LEFT, -1, px, Color(0.005, 0.02, 0.04, c.a * 0.65))
+		draw_string(f, p, s, HORIZONTAL_ALIGNMENT_LEFT, -1, px, c)
+
+	func _caps(x: float, y: float, s: String, c: Color = LIGHT) -> void:
+		for letter in s:
+			_text(x, y, letter, 12, c, true)
+			x += _width(letter, 12, true) + 1.7
+
+	func _stroke(p: Vector2, q: Vector2, color: Color, w := 1.3) -> void:
+		draw_line(p, q, color, w, true)
+
+	func _key(x: float, y: float, s: String, strength := 1.0, key_width := 28.0, bright := false) -> void:
+		var rect := Rect2(x, y, key_width, 26)
+		var key_color := GOLD if bright else BONE
+		draw_rect(rect, Color(0.025, 0.075, 0.104, strength * 0.41))
+		draw_rect(rect, Color(key_color, 0.53 * strength), false, 1.0, true)
+		_text(x + key_width * 0.5, y + 18, s, 14, Color(key_color, strength), true, 0.5)
+
+	func _compass(center: Vector2) -> void:
+		var heading := float(state.heading)
+		var wind := float(state.wind_dir) - heading
+		draw_circle(center, 53, Color(0.017, 0.05, 0.073, 0.20), true, -1, true)
+		draw_arc(center, 53, 0, TAU, 144, Color(BONE, 0.65), 1.1, true)
+		for i in 72:
+			var a := i * TAU / 72.0 - heading
+			var d := Vector2(sin(a), -cos(a))
+			var length := 10.0 if i % 9 == 0 else (6.0 if i % 3 == 0 else 3.3)
+			_stroke(center + d * 50, center + d * (50 - length), Color(BONE, 0.92 if i % 3 == 0 else 0.48), 1.8 if i % 9 == 0 else 1.0)
+		var north := Vector2(-sin(heading), -cos(heading))
+		var perp := north.orthogonal()
+		draw_colored_polygon(PackedVector2Array([center + north * 51, center + north * 41 + perp * 3.6, center + north * 41 - perp * 3.6]), BONE)
+		_stroke(center + Vector2(0, -63), center + Vector2(0, -41), BONE, 2.1)
+		var tip := Vector2(sin(wind), -cos(wind))
+		var cross := tip.orthogonal()
+		draw_colored_polygon(PackedVector2Array([center + tip * 65, center + tip * 45 + cross * 7,
+				center + tip * 49, center + tip * 45 - cross * 7]), GOLD)
+		_text(center.x, center.y - 5, "КУРС", 11, Color(BONE, 0.83), true, 0.5)
+		_text(center.x + 3, center.y + 21, "%03d°" % posmod(roundi(rad_to_deg(heading)), 360), 23, BONE, true, 0.5, true)
+
+	func _reading(x: float, y: float, title: String, value: String, unit: String) -> void:
+		_caps(x, y - 14, title, Color(BONE, 0.87))
+		_text(x, y + 25, value, 30, BONE, true, 0, true)
+		_text(x + 8 + _width(value, 30, true), y + 24, unit, 16, BONE, false, 0, true)
+
+	func _format(n: float, digits := 1) -> String:
+		return ("%.*f" % [digits, n]).replace(".", ",")
+
+	func _shortcuts(now: float) -> void:
+		var elapsed := now - message_at
+		var x := size.x - 42
+		var y := size.y - 65
+		if elapsed < 2.4:
+			var opacity := clampf(minf(elapsed / 0.15, (2.4 - elapsed) / 0.4), 0.0, 1.0)
+			_text(x, y + 19, message, 19, Color(BONE, opacity), true, 1, true)
+			return
+		var alpha := clampf((hint_until - now) * 1.4, 0.0, 1.0)
+		if alpha < 0.001:
+			return
+		for pair in [["Пауза", "Esc"], ["Камера", "C"], ["Хвилі", "3", "2", "1"], ["Вітрила", "S", "W"], ["Кермо", "D", "A"]]:
+			var name_str: String = pair[0]
+			_text(x, y + 18, name_str, 15, Color(BONE, alpha), false, 1, true)
+			x -= _width(name_str, 15) + 5
+			for i in range(1, pair.size()):
+				var kw := 42.0 if pair[i] == "Esc" else 26.0
+				x -= kw + 4
+				_key(x, y, pair[i], alpha, kw)
+			x -= 26.0
+
+	func _instruments() -> void:
+		draw_set_transform(Vector2(0, size.y), -PI * 0.5)
+		draw_texture_rect(bottom_gradient, Rect2(0, 0, 207, size.x), false)
+		draw_set_transform(Vector2.ZERO)
+		var y := size.y - 88
+		_compass(Vector2(95, y))
+		_reading(179, y, "ХІД", _format(float(state.speed) * 1.9438445), "вуз.")
+		_reading(330, y, "ВІТЕР", _format(state.wind), "м/с")
+		_reading(481, y, "ВІТРИЛА", str(roundi(state.trim * 100.0)), "%")
+		_shortcuts(_seconds())
+
+	func _emblem(origin: Vector2) -> void:
+		var lines := [
+			[Vector2(0, 36), Vector2(43, 36), Vector2(37, 41), Vector2(6, 41), Vector2(0, 36)],
+			[Vector2(16, 32), Vector2(16, 1), Vector2(3, 32), Vector2(16, 32)],
+			[Vector2(21, 32), Vector2(21, 13), Vector2(31, 18), Vector2(39, 32), Vector2(21, 32)],
+			[Vector2(21, 8), Vector2(36, 17), Vector2(21, 5)]
+		]
+		for points in lines:
+			for i in range(1, points.size()):
+				_stroke(origin + points[i - 1], origin + points[i], GOLD, 1.6)
+
+	func _row(top: float, key: String, icon: String, title: String, value: String) -> void:
+		var area := Rect2(MARGIN, top, INNER, 50)
+		zones[key] = area
+		var selected: bool = ITEMS[choice] == key
+		if selected:
+			draw_rect(area, Color(GOLD, 0.15 if held == choice else 0.078))
+			draw_rect(Rect2(MARGIN, top + 7, 2, 36), GOLD)
+		_key(MARGIN + 12, top + 12, icon, 0.85, 51, selected)
+		_text(MARGIN + 81, top + 31, title, 17, BONE)
+		var x := PANEL_WIDTH - MARGIN - 16.0
+		if not value.is_empty():
+			_text(x - 20, top + 31, value, 16, GOLD if selected else LIGHT, false, 1)
+			_stroke(Vector2(x - 5, top + 20), Vector2(x, top + 25), LIGHT)
+			_stroke(Vector2(x, top + 25), Vector2(x - 5, top + 30), LIGHT)
+		_stroke(area.end, Vector2(MARGIN, top + 50), EDGE, 1)
+
+	func _pause_panel() -> void:
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0.014, 0.037, 0.056, 0.22))
+		draw_texture_rect(side_gradient, Rect2(PANEL_WIDTH, 0, 190, size.y), false)
+		draw_rect(Rect2(0, 0, PANEL_WIDTH, size.y), Color(0.025, 0.083, 0.116, 0.932))
+		draw_rect(Rect2(PANEL_WIDTH - 1, 0, 1, size.y), EDGE)
+		var y := roundf((size.y - 830.0) * 0.5)
+		_emblem(Vector2(MARGIN + 2, y + 2))
+		_caps(MARGIN + 66, y + 16, "ШХУНА «АВРОРА»", GOLD)
+		_text(MARGIN + 64, y + 57, "Пауза", 38, BONE, true)
+		_text(PANEL_WIDTH - MARGIN, y + 49, _format(state.miles, 2) + " мор. миль", 16, LIGHT, false, 1)
+		var button := Rect2(MARGIN, y + 88, INNER, 57)
+		zones["resume"] = button
+		draw_rect(button, Color("ffdb9f") if choice == 0 and held < 0 else Color("eec789"))
+		_text(MARGIN + 24, y + 123, "Продовжити плавання", 18, DARK, true)
+		_text(button.end.x - 21, y + 122, "Esc", 15, DARK, false, 1)
+		_caps(MARGIN, y + 191, "СТАН МОРЯ")
+		for i in 3:
+			var w := (INNER - 12) / 3.0
+			var zone := Rect2(MARGIN + i * (w + 6), y + 208, w, 47)
+			zones[ITEMS[i + 1]] = zone
+			var chosen: bool = state.weather == i
+			if chosen or choice == i + 1:
+				draw_rect(zone, Color(GOLD, 0.16 if chosen else 0.06))
+			draw_rect(zone, GOLD if choice == i + 1 else (Color(GOLD, 0.62) if chosen else EDGE), false, 1, true)
+			_text(zone.get_center().x, zone.position.y + 29, OCEAN[i], 15, GOLD if chosen else BONE, chosen, 0.5)
+		_row(y + 283, "light", "T", "Час доби", LIGHTING[state.light])
+		_row(y + 333, "camera", "C", "Камера", CAMERAS[state.camera])
+		_row(y + 383, "quality", "Q", "Графіка", QUALITY[state.quality])
+		_row(y + 433, "mute", "M", "Звук", "Вимкнено" if state.muted else "Увімкнено")
+		_row(y + 483, "fullscreen", "F11", "Повний екран", "Увімкнено" if DisplayServer.window_get_mode() >= DisplayServer.WINDOW_MODE_FULLSCREEN else "Вимкнено")
+		_row(y + 533, "reset", "R", "Повернути початковий ракурс", "")
+		_caps(MARGIN, y + 629, "КЕРУВАННЯ")
+		_text(MARGIN, y + 666, "A / D", 16, GOLD, true)
+		_text(MARGIN + 62, y + 666, "Кермо", 16)
+		_text(MARGIN + 155, y + 666, "W / S", 16, GOLD, true)
+		_text(MARGIN + 220, y + 666, "Вітрила", 16)
+		_text(MARGIN + 333, y + 666, "H", 16, GOLD, true)
+		_text(MARGIN + 363, y + 666, "Прилади", 16)
+		_text(MARGIN, y + 701, "Затисни ліву кнопку миші й потягни для огляду.", 16, LIGHT)
+		_text(MARGIN, y + 729, "Обертай коліщатко, щоб змінити відстань.", 16, LIGHT)
+		var quit_rect := Rect2(MARGIN, y + 777, INNER, 51)
+		zones["quit"] = quit_rect
+		if ITEMS[choice] == "quit":
+			draw_rect(quit_rect, Color(GOLD, 0.12))
+		draw_rect(quit_rect, GOLD if ITEMS[choice] == "quit" else EDGE, false, 1, true)
+		_text(quit_rect.get_center().x, y + 808, "Вийти з гри", 17, BONE, false, 0.5)
+
+	func _draw() -> void:
+		if state.is_empty():
+			return
+		if menu:
+			_pause_panel()
+		else:
+			_instruments()

@@ -1,0 +1,11 @@
+.godot/
+*.tmp
+*.log
+*.blend1
+*.blend2
+*.pck
+*.exe
+*.dll
+export_credentials.cfg
+.DS_Store
+__pycache__/

@@ -1,0 +1,11 @@
+*.gd text eol=lf
+*.gdshader text eol=lf
+*.gdshaderinc text eol=lf
+*.tscn text eol=lf
+*.py text eol=lf
+*.bin binary
+*.hdr binary
+*.res binary
+*.blend binary
+*.glb binary
+*.ogg binary

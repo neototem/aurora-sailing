@@ -1,0 +1,173 @@
+shader_type spatial;
+render_mode cull_disabled, fog_disabled, ambient_light_disabled, specular_disabled;
+#include "res://shaders/atmosphere.gdshaderinc"
+
+uniform sampler3D swells : filter_linear, repeat_enable;
+uniform sampler3D chop : filter_linear, repeat_enable;
+uniform sampler3D ripples : filter_linear, repeat_enable;
+uniform sampler3D normals_a : filter_linear, repeat_enable;
+uniform sampler3D normals_b : filter_linear, repeat_enable;
+uniform sampler3D normals_c : filter_linear, repeat_enable;
+uniform sampler2D detail : filter_linear_mipmap, repeat_enable;
+uniform sampler2D mirror : filter_linear, repeat_disable;
+uniform bool use_mirror=true;
+uniform vec3 phase;
+uniform vec3 intensity;
+uniform float clock;
+uniform float boat_speed;
+uniform vec2 heading;
+uniform vec2 origin;
+uniform vec2 stretch;
+uniform vec4 stern[24];
+uniform vec3 eye_mirror;
+uniform mat4 reflected_clip;
+uniform float windward;
+varying vec3 wpos;
+varying vec2 grid;
+varying vec3 froth;
+varying float breaking;
+varying vec3 shaded;
+varying vec3 glitter;
+
+void vertex(){
+ vec3 position=(MODEL_MATRIX*vec4(VERTEX,1.)).xyz;
+ vec2 p=position.xz;
+ float dist=distance(p,CAMERA_POSITION_WORLD.xz);
+ grid=p;
+ vec4 a=textureLod(swells,vec3(p/208.,phase.x),0.);
+ vec4 b=textureLod(chop,vec3(p/42.,phase.y),0.);
+ vec4 c=textureLod(ripples,vec3(p/7.872,phase.z),0.);
+ vec3 offset=((a.rgb-.5)*6.48*intensity.x+(b.rgb-.5)*1.736*intensity.y*(1.-smoothstep(120.,350.,dist))
+ +(c.rgb-.5)*.318*intensity.z*(1.-smoothstep(26.,81.,dist)));
+ offset.xz*=vec2(.828,.754)/max(1.,intensity.x*.694);
+ vec2 r=p-origin;
+ float longitudinal=dot(r,heading);
+ float sideways=dot(r,vec2(-heading.y,heading.x));
+ float speed=clamp(boat_speed*.195,0.,1.55);
+ // Bow pressure wave and diverging Kelvin arms
+ float aft=10.93-longitudinal;
+ float beam=abs(sideways);
+ float edge=abs(beam-clamp(.318*aft+.33,0.,3.61));
+ float vessel=smoothstep(-.21,1.36,aft)*(1.-smoothstep(10.,23.,aft));
+ float pressure=.39*exp(-edge*edge*.771)*vessel;
+ float kelvin=beam-aft*.33;
+ float arm=exp(-.127*kelvin*kelvin)*smoothstep(.5,9.,aft)*(1.-smoothstep(14.,58.,aft));
+ float interference=arm*(.16*cos(kelvin*2.3)-.061*cos(aft*.87+kelvin*1.42));
+ offset.y+=(pressure+interference)*speed;
+ offset.xz*=.47+.53*smoothstep(2.,7.,beam+max(0.,abs(longitudinal)-9.));
+ position+=offset;
+ float trail=0.;
+ if(length(r)<119.){
+  vec2 prev=origin-heading*7.8;
+  for(int i=0;i<24;i++){
+   vec2 q=stern[i].xy;
+   vec2 e=q-prev;
+   vec2 x=position.xz-prev;
+   vec2 d=x-e*clamp(dot(x,e)/max(.001,dot(e,e)),0.,1.);
+   float age=stern[i].z;
+   float width=2.36+age*.69;
+   float strength=(1.-smoothstep(0.,width*width,dot(d,d)))*(1.-smoothstep(.0,14.,age));
+   trail=max(trail,strength*stern[i].w);
+   prev=q;
+  }
+ }
+ froth=vec3(trail,(pressure*1.73+.38*arm)*speed,exp(-edge*.71)*vessel*speed);
+ breaking=(a.w-.5)*.973+(b.w-.5)*.88+(c.w-.5)*.38;
+ wpos=position;
+ VERTEX=position-MODEL_MATRIX[3].xyz;
+}
+void fragment(){
+ vec3 eye=CAMERA_POSITION_WORLD-wpos;
+ float dist=length(eye);
+ eye=normalize(eye);
+ vec2 p=grid;
+ vec4 A=texture(normals_a,vec3(p/208.,phase.x));
+ vec4 B=texture(normals_b,vec3(p/42.,phase.y));
+ vec4 C=texture(normals_c,vec3(p/7.872,phase.z));
+ float medium=1.-smoothstep(95.,410.,dist);
+ float nearfield=1.-smoothstep(25.,152.,dist);
+ float small=1.-smoothstep(13.,91.,dist);
+ vec2 slopes=(A.xy-.5)*intensity.x*.868;
+ slopes+=(B.xy-.5)*intensity.y*.727*medium;
+ slopes+=(C.xy-.5)*intensity.z*.53*nearfield;
+ vec4 texA=texture(detail,p*.251+vec2(.021,.069)*clock);
+ vec4 texB=texture(detail,p.yx*.427+vec2(.088,-.013)*clock);
+ float wind_noise=(.63+texA.w*.49)*(.39+intensity.z*.61);
+ slopes+=(texA.xy-.5+(texB.yx-.5)*.67)*.186*small*wind_noise;
+ // Preserve normals on the rare, very steep crest.
+ vec3 N=normalize(vec3(-slopes.x,1.303-clamp(breaking,-.185,.319)*1.26,-slopes.y));
+ N=normalize(mix(N,vec3(0.,1.,0.),smoothstep(145.,1800.,dist)));
+ vec3 R=reflect(-eye,N);
+ float NoV=clamp(dot(N,eye),.003,1.);
+ float NoL=clamp(dot(N,to_sun),0.,1.);
+ float forward_light=max(0.,dot(-eye,to_sun));
+ float scatter=pow(forward_light,6.);
+ vec3 ocean=vec3(.0017,.029,.052);
+ float lift=clamp(.42+.224*wpos.y/max(.59,intensity.x)+.66*breaking,.0,1.3);
+ float thickness=pow(lift,2.)*(.23+.77*scatter);
+ // Wavelength-dependent absorption and light transmitted through crests.
+ vec3 trans=vec3(.006,.254,.237)*thickness;
+ ocean+=vec3(.002,.031,.047)*lift+trans*1.42+vec3(.001,.011,.017)*NoL;
+ ocean*=mix(vec3(1.),vec3(.63,.667,.763),storm);
+ vec3 env=radiance(normalize(vec3(R.x,abs(R.y),R.z)),3.68);
+ float shadow=0.;
+ vec2 transverse=vec2(-heading.y,heading.x);
+ vec2 r=wpos.xz-origin;
+ vec2 local=vec2(dot(r,transverse),dot(r,heading));
+ float hull=length(local/vec2(3.63,11.46));
+ float occlusion=(1.-smoothstep(.61,1.43,hull))*.81;
+ if(use_mirror && length(r)<80.){
+  vec3 lookup=vec3(wpos.x,0.,wpos.z);
+  vec4 v=reflected_clip*vec4(lookup,1.);
+  vec2 coords=v.xy/max(.01,v.w)*vec2(.5,-.5)+.5;
+  vec2 wobble=vec2(dot(N.xz,vec2(eye.z,-eye.x)),dot(N.xz,eye.xz));
+  coords+=wobble*vec2(.32,.59)*clamp(17./dist,.2,1.7);
+  vec4 reflection=texture(mirror,coords);
+  float clipper=smoothstep(.0,.039,min(min(coords.x,coords.y),min(1.-coords.x,1.-coords.y)));
+  shadow=clipper*reflection.a;
+  env=mix(env,reflection.rgb*.93,shadow);
+ }
+ float fresnel=.021+.946*pow(1.-NoV,4.89);
+ float horizon=smoothstep(2.,160.,dist);
+ env*=vec3(.647,.798,.935)*mix(.684,1.,abs(R.y));
+ vec3 color=mix(ocean,env,fresnel)+vec3(.004,.009,.015)*scatter;
+ color*=1.-occlusion;
+ // Sun glitter with a narrow core and broad lobe.
+ vec3 H=normalize(to_sun+eye);
+ float NoH=clamp(dot(N,H),.0,1.);
+ float spread=.000395+min(.0034,dist*.000008)+.00068*storm;
+ float distribution=spread/(3.14159*pow(1.-NoH*NoH*(1.-spread),2.));
+ float solar=(.027+.27*pow(1.-max(.01,dot(eye,H)),5.))*distribution;
+ solar*=smoothstep(-.11,.067,dot(N,to_sun))*(1.-storm)*(1.-shadow);
+ solar+=.133*pow(NoH,56.)*scatter*(1.-storm);
+ // Foam accumulates where the FFT displacement compresses. Its history
+ // persists after the crest breaks and decays independently at each scale.
+ vec4 film=texture(detail,p*.063+vec2(-.007,.014)*clock+.032*texB.zy);
+ vec4 cells=texture(detail,.118*p+.009*clock+.048*film.ww);
+ float breakup=(film.w-.5)*.837+(cells.a-.5)*.543+(texA.z-.5)*.28;
+ float cap=.54*A.a+.368*B.a+.07*C.a+max(0.,breaking)*1.19;
+ cap*=smoothstep(.27,1.14,intensity.x)*(.886+.533*storm);
+ float wake=max(froth.x*.933,froth.y+.432*froth.z);
+ float turbulence=clamp(max(wake,cap),0.,1.342);
+ float air=clamp(turbulence+breakup*.716,0.,1.34);
+ float lace=film.z*.45+cells.z*.63+texB.z*.23;
+ float bubbles=smoothstep(.748,1.13,air+lace*.412)*smoothstep(.112,.652,turbulence);
+ bubbles*=1.-smoothstep(93.,422.,dist);
+ float foam_bed=smoothstep(.113,.947,turbulence+breakup*.32)*medium;
+ vec3 milk=mix(vec3(.021,.271,.269),vec3(.044,.137,.17),storm);
+ color=mix(color,milk,clamp(foam_bed*.494,0.,1.));
+ vec3 white=vec3(.542,.687,.761)*(.61+.33*texA.b)+sun_color*NoL*.62;
+ color=mix(color,white*mix(1.,.63,storm),bubbles);
+ vec3 mist=mix(vec3(.197,.325,.451),vec3(.276,.365,.458),storm)+sun_color*scatter*.237*(1.-storm);
+ float far_haze=1.-exp(-max(.0,dist-35.)*(.00118+storm*.00341));
+ shaded=mix(color,mist,far_haze);
+ glitter=min(vec3(21.),sun_color*solar*(1.-bubbles)*(1.-far_haze));
+ NORMAL=normalize(mat3(VIEW_MATRIX)*N);
+ ALBEDO=vec3(1.);
+ ROUGHNESS=.062;
+}
+void light(){
+ if(LIGHT_IS_DIRECTIONAL){
+  DIFFUSE_LIGHT+=shaded*mix(.474,1.,ATTENUATION)+glitter*ATTENUATION;
+ }
+}

@@ -1,0 +1,374 @@
+extends Node3D
+## Aurora, a two-masted gaff schooner. The deck and hull are baked meshes.
+## Spar transforms, halyards, sail patches and control lines follow one rig.
+
+const SHIP = preload("res://art/ship.res")
+const HELM = preload("res://art/wheel.res")
+const SPARS = [preload("res://art/spars0.res"),preload("res://art/spars1.res")]
+const TIMBER = preload("res://shaders/ship_material.gdshader")
+const CANVAS = preload("res://shaders/ship_sail.gdshader")
+const ENSIGN = preload("res://shaders/ship_flag.gdshader")
+const LINEN = preload("res://art/rough_linen_Diffuse.jpg")
+const LINEN_NORMAL = preload("res://art/rough_linen_nor_gl.jpg")
+const LINEN_FUZZ = preload("res://art/rough_linen_Rough.jpg")
+const SURFACES = [
+    [preload("res://art/lacquered_cherry_wood_Diffuse.jpg"),preload("res://art/lacquered_cherry_wood_nor_gl.jpg"),preload("res://art/lacquered_cherry_wood_Rough.jpg")],
+    [preload("res://art/teak_veneer_Diffuse.jpg"),preload("res://art/teak_veneer_nor_gl.jpg"),preload("res://art/teak_veneer_Rough.jpg")],
+    [preload("res://art/blue_painted_planks_Diffuse.jpg"),preload("res://art/blue_painted_planks_nor_gl.jpg"),preload("res://art/blue_painted_planks_Rough.jpg")]
+]
+const RIG = [
+    [1.72,3.95,14.48,17.41,1.06,9.71,21.73],
+    [-5.35,3.14,12.76,15.51,.55,6.34,18.58]
+]
+const WHEEL_HUB = Vector3(0,3.41328,8.115)
+
+class Fabric:
+    var material: ShaderMaterial
+    var mesh: MeshInstance3D
+
+    func shape(a:Vector3,b:Vector3,c:Vector3,d:Vector3,area:float,side:float,t:float,storm:float) -> void:
+        mesh.visible = area > .003
+        if not mesh.visible:
+            return
+        material.set_shader_parameter("tack",a)
+        material.set_shader_parameter("clew",b)
+        material.set_shader_parameter("throat",c)
+        material.set_shader_parameter("peak",d)
+        material.set_shader_parameter("cloth",area)
+        material.set_shader_parameter("side",side)
+        material.set_shader_parameter("sim_time",t)
+        material.set_shader_parameter("storm",storm)
+
+class Mast:
+    var mount: Node3D
+    var main: Fabric
+    var top: Fabric
+    var gaff: MeshInstance3D
+    var peak_lift: MeshInstance3D
+    var throat_lift: MeshInstance3D
+    var throat_rope: MeshInstance3D
+    var stays: Array[MeshInstance3D]=[]
+    var lanyards: Array[MeshInstance3D]=[]
+    var tackles: Array[MeshInstance3D]=[]
+    var blocks: Array[MeshInstance3D]=[]
+    var foot: Vector3
+    var clew: Vector3
+    var throat: Vector3
+    var peak: Vector3
+    var head: Vector3
+    var pad: Vector3
+
+class Jib:
+    var sail: Fabric
+    var foot: Vector3
+    var head: Vector3
+    var clew: Vector3
+    var sheets: Array[MeshInstance3D]=[]
+    var thimble: MeshInstance3D
+
+var finishes: Array[ShaderMaterial]=[]
+var running: Array[ShaderMaterial]=[]
+var lanterns: Array[OmniLight3D]=[]
+var masts: Array[Mast]=[]
+var jibs: Array[Jib]=[]
+var wheel: Node3D
+var flag_material: ShaderMaterial
+var cloth_grid: ArrayMesh
+var halyard_shape: CylinderMesh
+var gaff_shape: CylinderMesh
+var sheave_shape: SphereMesh
+var sheet_shape: CylinderMesh
+var _last_storm:float = -1.
+
+func _ready() -> void:
+    name = "Aurora"
+    _prepare_finishes()
+    _baked(self,SHIP,"Hull and standing rigging")
+    wheel = Node3D.new()
+    wheel.name = "Helm"
+    wheel.position = WHEEL_HUB
+    add_child(wheel)
+    _baked(wheel,HELM,"Wheel").position = -WHEEL_HUB
+    cloth_grid = _grid(72,64)
+    halyard_shape = _pole(7)
+    sheet_shape = _pole(7)
+    sheet_shape.rings = 10
+    gaff_shape = _pole(24)
+    gaff_shape.top_radius = .72
+    sheave_shape = SphereMesh.new()
+    sheave_shape.radial_segments = 12
+    sheave_shape.rings = 7
+    for idx in 2:
+        _mast(idx)
+    for idx in 3:
+        _jib(idx)
+    _flag()
+    _stern()
+    update_ship(0.,1.,-1.,-.367,-1.43,0.,0.)
+
+func _prepare_finishes() -> void:
+    for i in 10:
+        var mat:=ShaderMaterial.new()
+        mat.shader = TIMBER
+        var kind := 2 if i==5 else (0 if i==0 else 1)
+        mat.set_shader_parameter("surface_type",i)
+        mat.set_shader_parameter("grain",SURFACES[kind][0])
+        mat.set_shader_parameter("bump",SURFACES[kind][1])
+        mat.set_shader_parameter("wear",SURFACES[kind][2])
+        finishes.append(mat)
+    # Procedural line, wire, gaff, block and lanyard meshes have no baked
+    # vertex paint. Use corresponding finishes with a physical UV scale.
+    for kind in [3,4,0,0,3]:
+        var part: ShaderMaterial=finishes[kind].duplicate()
+        part.set_shader_parameter("rigging_kind",running.size()+1)
+        running.append(part)
+
+func _baked(parent:Node3D,mesh:ArrayMesh,title:String) -> MeshInstance3D:
+    var obj:=_add_mesh(parent,mesh,title)
+    for i in mesh.get_surface_count():
+        obj.set_surface_override_material(i,finishes[int(mesh.surface_get_name(i))])
+    return obj
+
+func _add_mesh(parent:Node3D,mesh:Mesh,title:String) -> MeshInstance3D:
+    var obj:=MeshInstance3D.new()
+    obj.name=title
+    obj.mesh=mesh
+    obj.layers=1
+    obj.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_DOUBLE_SIDED
+    parent.add_child(obj)
+    return obj
+
+func _grid(nx:int,ny:int) -> ArrayMesh:
+    var row:=nx+1
+    var xyz:=PackedVector3Array()
+    var uv:=PackedVector2Array()
+    var normals:=PackedVector3Array()
+    var indices:=PackedInt32Array()
+    for j in (ny+1):
+        for i in (nx+1):
+            var a:=float(i)/nx
+            var b:=float(j)/ny
+            xyz.push_back(Vector3(0,b,a))
+            normals.push_back(Vector3.LEFT)
+            uv.push_back(Vector2(a,b))
+            if i<nx and j<ny:
+                var k:=j*row+i
+                indices.append_array(PackedInt32Array([k,k+row,k+1,k+1,k+row,k+row+1]))
+    var arrays:=[]
+    arrays.resize(Mesh.ARRAY_MAX)
+    arrays[Mesh.ARRAY_VERTEX]=xyz
+    arrays[Mesh.ARRAY_NORMAL]=normals
+    arrays[Mesh.ARRAY_TEX_UV]=uv
+    arrays[Mesh.ARRAY_INDEX]=indices
+    var mesh:=ArrayMesh.new()
+    mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
+    return mesh
+
+func _sail(parent:Node3D,title:String,kind:int,depth:float,strips:float,phase:float) -> Fabric:
+    var panel:=Fabric.new()
+    panel.mesh=_add_mesh(parent,cloth_grid,title)
+    panel.mesh.custom_aabb=AABB(Vector3(-5,1,-18),Vector3(10,22,31))
+    var mat:=ShaderMaterial.new()
+    mat.shader=CANVAS
+    mat.set_shader_parameter("flax",LINEN)
+    mat.set_shader_parameter("weave",LINEN_NORMAL)
+    mat.set_shader_parameter("fuzz",LINEN_FUZZ)
+    mat.set_shader_parameter("belly",depth)
+    mat.set_shader_parameter("panels",strips)
+    mat.set_shader_parameter("seed",phase)
+    mat.set_shader_parameter("sail_type",kind)
+    panel.material=mat
+    panel.mesh.material_override=mat
+    return panel
+
+func _pole(segments:int) -> CylinderMesh:
+    var m:=CylinderMesh.new()
+    m.radial_segments=segments
+    m.rings=0
+    m.height=1.
+    m.top_radius=1.
+    m.bottom_radius=1.
+    return m
+
+func _line(parent:Node3D,kind:int=0,is_sheet:bool=false) -> MeshInstance3D:
+    var shape:=gaff_shape if kind==2 else (sheet_shape if is_sheet else halyard_shape)
+    var m:=_add_mesh(parent,shape,"Gaff" if kind==2 else "Line")
+    m.material_override=running[kind]
+    return m
+
+func _sheave(parent:Node3D) -> MeshInstance3D:
+    var block:=_add_mesh(parent,sheave_shape,"Tackle")
+    block.scale=Vector3(.22,.354,.175)
+    block.material_override=running[3]
+    return block
+
+func _span(rod:MeshInstance3D,start:Vector3,end:Vector3,radius:float) -> void:
+    var axis:=end-start
+    var n:=axis.normalized()
+    var tangent:=n.cross(Vector3.RIGHT if absf(n.x)<.95 else Vector3.FORWARD).normalized()
+    rod.transform=Transform3D(Basis(tangent*radius,axis,tangent.cross(n)*radius),(start+end)*.5)
+
+func _mast(idx:int) -> void:
+    var rig:=Mast.new()
+    var v:Array=RIG[idx]
+    var main:=idx==0
+    var y:float=v[1]
+    var w:float=v[5]
+    rig.mount=Node3D.new()
+    rig.mount.name="Main rig" if main else "Fore rig"
+    rig.mount.position.z=v[0]
+    add_child(rig.mount)
+    _baked(rig.mount,SPARS[idx],"Boom")
+    rig.foot=Vector3(0,y+.023,.173)
+    rig.clew=Vector3(0,y+v[4],w)
+    rig.throat=Vector3(0,v[2],.145)
+    rig.peak=Vector3(0,v[3],w*.729)
+    rig.head=Vector3(0,v[6],.049)
+    rig.pad=Vector3(0,2.653,9.37) if main else Vector3(0,2.36,-.728)
+    rig.main=_sail(rig.mount,"Gaff sail",0,w*.131,12. if main else 9.,.856+idx*1.977)
+    rig.top=_sail(rig.mount,"Topsail",1,w*.104,8. if main else 6.,1.47+idx*.791)
+    rig.gaff=_line(rig.mount,2)
+    rig.peak_lift=_line(rig.mount)
+    rig.throat_lift=_line(rig.mount)
+    rig.throat_rope=_line(rig.mount)
+    for j in 4:
+        rig.stays.append(_line(self,1))
+        rig.lanyards.append(_line(self,4))
+        rig.tackles.append(_line(self))
+    for j in 2:
+        rig.blocks.append(_sheave(self))
+    masts.append(rig)
+
+func _jib(idx:int) -> void:
+    var jib:=Jib.new()
+    var delta:float=[0.,.51,1.][idx]
+    jib.foot=Vector3(0,4.18-1.39*delta,-16.61+5.024*delta)
+    jib.head=Vector3(0,18.66-5.95*delta,-5.412)
+    jib.clew=Vector3(0,5.19-1.59*delta,-9.54+3.262*delta)
+    jib.sail=_sail(self,"Headsail "+str(idx+1),2,1.324-.398*delta,9.-idx,idx*1.223)
+    jib.thimble=_sheave(self)
+    jib.thimble.scale=Vector3(.133,.181,.137)
+    for side in 2:
+        jib.sheets.append(_line(self,0,true))
+    jibs.append(jib)
+
+func _flag() -> void:
+    var flag:=_add_mesh(self,_grid(36,14),"Ukrainian ensign")
+    flag.custom_aabb=AABB(Vector3(-2.1,3.36,8.1),Vector3(4.2,2.4,4.9))
+    flag_material=ShaderMaterial.new()
+    flag_material.shader=ENSIGN
+    flag.material_override=flag_material
+
+func _stern() -> void:
+    var typeface:Font=preload("res://art/NotoSansBold.ttf")
+    for i in 2:
+        var plate:=Label3D.new()
+        plate.text="A U R O R A" if i==0 else "O D E S A"
+        plate.font=typeface
+        plate.font_size=142 if i==0 else 81
+        plate.position=Vector3(0,1.563,10.051) if i==0 else Vector3(0,1.235,10.02)
+        plate.rotation.x=.094
+        plate.pixel_size=.00249 if i==0 else .001947
+        plate.double_sided=false
+        plate.modulate=Color("#efc879")
+        plate.outline_size=3
+        plate.outline_modulate=Color("#2c1a0b")
+        plate.layers=1
+        add_child(plate)
+    for s in [-1.,1.]:
+        var lamp:=OmniLight3D.new()
+        lamp.name="Port lamp" if s<0. else "Starboard lamp"
+        lamp.position=Vector3(s*1.56,3.875,9.843)
+        lamp.light_color=Color("#ffb65a")
+        lamp.omni_range=2.41
+        lamp.light_energy=.514
+        lamp.light_cull_mask=1
+        add_child(lamp)
+        lanterns.append(lamp)
+
+# Same sheer and beam as the loft. Both the running stays and jib sheet
+# fairleads must land on the curving rail, even with a swung-out boom.
+func _rail(z:float,s:float) -> Vector3:
+    var f:float=clampf((z+11.32)/21.5,0.,1.)
+    var x:float=.052+2.879*pow(maxf(.0,sin(PI*pow(f,1.068)*.849)),.803)
+    var y:float=1.821+1.248*(f-.554)*(f-.554)*3.69+.221*smoothstep(2.,8.,z)
+    return Vector3(x*s,y,z)
+
+func _runners(mast:Mast,index:int,angle:float,drive:float) -> void:
+    var z:=mast.mount.position.z
+    var head:=Vector3(0,21.92 if index==0 else 18.82,z)
+    for j in 4:
+        var side:=1. if j<2 else -1.
+        var along:=3.41+1.09*(j%2)
+        # Ease the two leeward runners forward before the gaff comes
+        # across them. The weather pair remain aft under tension.
+        var ease:=smoothstep(.116,.53,side*(angle+.282*drive))
+        var foot:=_rail(z+lerpf(along,.674+.442*(j%2),ease),side)
+        var collar:=foot.lerp(head,.049)
+        _span(mast.stays[j],head,collar,.017)
+        _span(mast.lanyards[j],foot,collar,.026)
+
+func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:float,storm:float) -> void:
+    var full:=.041+.959*smoothstep(.0,.724,trim)
+    var tops:=smoothstep(.724,1.,trim)
+    var wind:=clampf(lateral,-1.,1.)
+    # Backwinded canvas loses pressure in irons and flutters before filling
+    # on the opposite tack. Lateral already carries the navigation damping.
+    wind*=smoothstep(-.994,-.717,cos(flag))
+    var eased:=boom*(.135+.865*smoothstep(.0,.48,trim))
+    wheel.rotation.z=-rudder*2.477
+    for i in masts.size():
+        var mast:=masts[i]
+        var angle:=eased*(1. if i==0 else .773)
+        mast.mount.rotation.y=angle
+        _runners(mast,i,angle,wind*full)
+        var gaff_a:=mast.foot.lerp(mast.throat,full)
+        # A rigid gaff falls parallel to the boom as the halyards pay out.
+        var foot_axis:=mast.clew-mast.foot
+        var spar_axis:=mast.peak-mast.throat
+        var rake:=lerpf(atan2(foot_axis.y,foot_axis.z),atan2(spar_axis.y,spar_axis.z),smoothstep(.041,1.,full))
+        var gaff_b:=gaff_a+Vector3(0,sin(rake),cos(rake))*spar_axis.length()
+        var end:=gaff_a.lerp(mast.head,tops)
+        mast.main.shape(mast.foot,mast.clew,gaff_a,gaff_b,full,wind,t,storm)
+        mast.top.shape(gaff_a,gaff_b,end,end,tops,wind,t,storm)
+        var tip:=gaff_b+(gaff_b-gaff_a).normalized()*.188
+        _span(mast.gaff,gaff_a,tip,.122)
+        _span(mast.peak_lift,mast.head,tip,.019)
+        _span(mast.throat_lift,mast.head,gaff_a.lerp(gaff_b,.57),.017)
+        _span(mast.throat_rope,mast.head+Vector3(0,0,.091),gaff_a,.021)
+        var anchor_h:=mast.mount.transform*mast.foot.lerp(mast.clew,.805)
+        var pad:=mast.pad
+        var strap:=anchor_h.lerp(pad,.19)
+        var floor_block:=pad.lerp(anchor_h,.191)
+        var axis:=(anchor_h-pad).normalized()
+        var rotation_axis:=Quaternion(Vector3.UP,axis)
+        mast.blocks[0].position=strap
+        mast.blocks[1].position=floor_block
+        mast.blocks[0].quaternion=rotation_axis
+        mast.blocks[1].quaternion=rotation_axis
+        for j in 4:
+            var offset:=rotation_axis*Vector3((j-1.5)*.049,0.,(j%2-.5)*.044)
+            _span(mast.tackles[j],anchor_h+offset,pad+offset,.015)
+    for i in jibs.size():
+        var jib:=jibs[i]
+        var unfurl:=smoothstep(.255-.115*i,.918-.146*i,trim)
+        var swing:=eased*(.405-.041*i)+wind*(.126-.021*i)
+        var clew:=jib.foot+(jib.clew-jib.foot).rotated(Vector3.UP,swing)*unfurl
+        clew.y+=unfurl*(.039+.061*storm)*sin(2.06*t+i*.754)
+        jib.sail.shape(jib.foot,clew,jib.head,jib.head,unfurl,wind,t,storm)
+        jib.thimble.position=clew
+        for j in 2:
+            var sign_x:float=1. if j==0 else -1.
+            var line:=jib.sheets[j]
+            var lead:=_rail(-3.527+1.493*i,sign_x)
+            _span(line,clew,lead,.016)
+            line.set_instance_shader_parameter("drop",.045+.297*smoothstep(-.65,.74,-sign_x*wind))
+    flag_material.set_shader_parameter("sim_time",t)
+    flag_material.set_shader_parameter("orientation",flag)
+    flag_material.set_shader_parameter("strength",.547+storm*.41)
+    if absf(_last_storm-storm)>.001:
+        _last_storm=storm
+        for material in finishes+running:
+            material.set_shader_parameter("wet_weather",storm)
+    for i in lanterns.size():
+        lanterns[i].light_energy=(.412+.632*storm)*(1.+.046*sin(6.8*t+i*5.)+.042*sin(8.5*t+i*.4))

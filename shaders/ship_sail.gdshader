@@ -1,0 +1,174 @@
+shader_type spatial;
+render_mode cull_disabled;
+
+// Corners are in rig space. Gaff sails are reefed at the foot. The other
+// sails are triangular, with two coincident vertices at the head.
+uniform vec3 tack;
+uniform vec3 clew;
+uniform vec3 throat;
+uniform vec3 peak;
+uniform float belly = 1.0;
+uniform float cloth = 1.0;
+uniform float side = -1.0;
+uniform float storm = 0.;
+uniform float sim_time = 0.;
+uniform float seed = 0.;
+uniform float panels = 9.;
+uniform int sail_type = 0;
+uniform sampler2D flax : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D weave : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D fuzz : filter_linear_mipmap_anisotropic, repeat_enable;
+varying vec2 fabric_m;
+varying float reef_bundle;
+varying vec3 transmission;
+
+// The travelling pressure wave falls to zero on spars and stays. The
+// maximum draft is forward of mid-chord, with a small twist at the leech.
+vec3 sail_point(vec2 uv) {
+    float u = uv.x;
+    float v = uv.y;
+    float t = sim_time+seed;
+    float su = sin(PI*u);
+    float sv = sin(PI*v);
+    float loose = 1.-abs(side);
+    float tension = abs(side)*cloth;
+    float gust = sin(1.74*t-2.7*v+sin(.711*t))+.39*sin(3.13*t-3.98*u+v);
+    float reach = sail_type == 0 ? 1. : 1.-v;
+    vec3 p = mix(mix(tack,clew,u),mix(throat,peak,u),v);
+
+    float airfoil = su*(1.+.218*cos(PI*u));
+    float pressure = (.942+.048*gust)*airfoil*sv;
+    float edge = sv*u*u;
+    float leech = sin(12.7*v-4.72*t+1.39*u)+.41*sin(25.*v-7.86*t);
+    float ripple = sin(19.9*u-6.5*t+v*4.73)+.32*sin(31.3*u+2.37*v-9.4*t);
+    float mid = sin(9.6*v-3.1*t-5.6*u)+.46*sin(16.*v-2.78*t-7.3*u);
+    float wrinkle = (1.-su)*sin(32.2*v-4.1*t+7.33*u)+.39*sin(54.*v-16.*u+3.4*t);
+    float scallop = .0073*cos(TAU*u*panels);
+    float twist = .233*edge*(.37+.63*v);
+    float flying = (.042+.045*storm+.112*loose)*edge*leech;
+    float flap = sv*su*(ripple*(.009+.077*loose+.014*storm)+.037*mid);
+    float rumple = .021*sv*wrinkle*u+.022*su*(1.-sv)*sin(PI*3.*v)*ripple;
+
+    p.x += reach*cloth*(belly*side*(pressure+twist-scallop*sv) + flying+flap+rumple);
+    p.z -= cloth*reach*(.177*edge+(.098+.145*tension)*su*sv);
+    if(sail_type == 0) {
+        // Folded canvas accumulates between the boom and the working sail.
+        float stack = (1.-smoothstep(.04,.96,cloth));
+        float fold = min(1.,v*max(1.,cloth*13.));
+        float band = sin(PI*fold)*su;
+        p.x += stack*band*(.193*sin(5.*PI*fold+1.34*su)+.051*cos(19.*u));
+        p.y += stack*band*.044*sin(5.*PI*fold+7.6*u);
+    } else if (sail_type == 2) {
+        // The free lower edge of a staysail can bow under pressure.
+        p.x += .156*su*reach*cloth*side;
+        p.y += .113*su*reach*cloth;
+    }
+    return p;
+}
+
+void vertex(){
+    // Extra samples close to the boom resolve the gathered reef folds.
+    vec2 uv = UV;
+    if (sail_type == 0) uv.y *= mix(.37+.63*uv.y,1.,smoothstep(.48,.96,cloth));
+    vec3 p = sail_point(uv);
+    vec2 q = vec2(uv.x,min(.998,uv.y));
+    vec3 du = sail_point(q+vec2(.0015,0.))-sail_point(q-vec2(.0015,0.));
+    vec3 dv = sail_point(q+vec2(0.,.0015))-sail_point(q-vec2(0.,.0015));
+    NORMAL = normalize(cross(du,dv));
+    TANGENT = normalize(du);
+    BINORMAL = normalize(cross(NORMAL,TANGENT));
+    VERTEX = p;
+    // A two-sided sheet casts in both directions. Push only the shadow
+    // sample behind it so the sun can transmit without self-shadow acne.
+    if (IN_SHADOW_PASS) {
+        vec3 light_axis = vec3(MODELVIEW_MATRIX[0].z,MODELVIEW_MATRIX[1].z,MODELVIEW_MATRIX[2].z);
+        VERTEX -= light_axis*mix(.069,.024,abs(dot(light_axis,NORMAL)));
+    }
+    float chord = mix(distance(tack,clew),distance(throat,peak),uv.y);
+    fabric_m = vec2(chord*uv.x,distance(tack,throat)*uv.y);
+    reef_bundle = sail_type == 0 ? (1.-smoothstep(.04,.96,cloth))*(1.-smoothstep(.12,.59,fabric_m.y)) : 0.;
+    UV = uv;
+}
+
+// Box-filtered ink conserves the coverage of a stitch narrower than a pixel.
+float stripe(float dist, float half_width, float pixel) {
+    float w = max(.00001,pixel);
+    return clamp((min(half_width,dist+w*.5)-max(-half_width,dist-w*.5))/w,0.,1.);
+}
+float patch(float r,float radius,float pixel) {
+    float w = max(.0001,pixel*.63);
+    return 1.-smoothstep(radius-w,radius+w,r);
+}
+
+void fragment(){
+    vec2 uv = UV;
+    float width = mix(distance(tack,clew),distance(throat,peak),uv.y);
+    float height = distance(tack,throat);
+    float panel = uv.x * panels;
+    float seam_x = (fract(panel+.5)-.5)*width/panels;
+    vec2 edge = min(uv,1.-uv)*vec2(width,height);
+    vec2 aa = max(fwidth(uv)*vec2(width,height),vec2(.0001));
+    float px = max(aa.x,aa.y);
+    float overlap = stripe(seam_x,.021,aa.x);
+    float stitching = stripe(abs(seam_x)-.018,.0026,aa.x);
+    float visible_seam = 1.-smoothstep(.39,.94,fwidth(panel));
+    overlap *= visible_seam;
+    stitching *= visible_seam;
+    float hem = min(edge.x,edge.y);
+    float tape = patch(hem,.074,px);
+    float piping = stripe(hem-.076,.0048,px)+stripe(hem-.018,.0061,px);
+    float radius = length(edge);
+    float corner = .46*patch(radius,.84,px)+.37*patch(radius,.58,px)+.25*patch(radius,.32,px);
+    float fan = stripe(radius-.84,.007,px)+stripe(radius-.58,.006,px)+stripe(radius-.32,.005,px);
+    float reef = 0.;
+    float eye = 0.;
+    float tail = 0.;
+    float salt_line = 0.;
+    if (sail_type == 0){
+        // Reef cringles and nettles, measured from the head to keep their
+        // spacing and size as rows disappear into the folded lower canvas.
+        float row = (1.-uv.y)*cloth;
+        float strip = (row-.548)*6.25;
+        float active_row = smoothstep(-.35,-.2,strip)*(1.-smoothstep(2.19,2.33,strip));
+        float ry = (floor(strip+.5)-strip)*height/(6.25*cloth);
+        float rx = (fract(panel)-.5)*width/panels;
+        reef = (stripe(ry,.032,aa.y)+stripe(abs(ry)-.042,.0034,aa.y))*active_row;
+        float d = length(vec2(rx,ry));
+        eye = (patch(d,.025,px)+.46*stripe(d-.034,.006,px))*active_row;
+        float hang = .195+.036*sin(floor(panel)*11.39+seed);
+        float sway = sin(4.1*sim_time+.74*panel+seed)*.064;
+        tail = stripe(abs(rx+ry*(.17+sway))+.068*ry,.0061,aa.x)*active_row;
+        tail *= patch(abs(ry+.5*hang),.5*hang,aa.y);
+        salt_line = 1.-smoothstep(.0,.96,fabric_m.y);
+    }
+    vec2 fiber = fabric_m*1.61;
+    float yarn = texture(flax,fiber).g;
+    float tooth = texture(fuzz,fiber).r;
+    float fleck = texture(fuzz,fabric_m*.152+seed).r;
+    float canvas = texture(flax,uv*vec2(1.29,1.97)+seed).g;
+    float tone = 1.+.498*(yarn-.404)+.406*(canvas-.404)+.132*(tooth-.716);
+    tone *= .984+.034*sin(floor(panel)*37.12+seed);
+    float chafe = (1.-smoothstep(.0,.34,hem))+.49*salt_line+.91*reef_bundle;
+    float stain = clamp(chafe*(.14+.76*abs(fleck-.71)),0.,.51);
+    float thick = clamp(.46*overlap+.34*stitching+.53*tape+.39*piping+.54*corner+.35*fan+.48*reef+.64*reef_bundle,0.,1.);
+    vec3 base = vec3(.654,.551,.395)*tone;
+    base *= 1.-vec3(.53,.77,.95)*stain;
+    base *= 1.-vec3(.39,.48,.53)*thick;
+    base *= 1.-clamp(.81*eye+.69*tail,.0,.92);
+    ALBEDO = base*(1.-.242*storm);
+    NORMAL_MAP = texture(weave,fiber).rgb;
+    NORMAL_MAP_DEPTH = .72;
+    ROUGHNESS = .632+.272*tooth;
+    SPECULAR = .163;
+    // Extra plies at seams and cringles pass less light than plain linen.
+    transmission = vec3(.613,.473,.311)*(1.-.85*thick)*(1.-.42*storm);
+}
+
+void light(){
+    float incidence = dot(NORMAL,LIGHT);
+    float front = clamp((incidence+.123)*.891,0.,1.);
+    float through = clamp((.126-incidence)*.895,0.,1.);
+    float glow = pow(max(.0,dot(-VIEW,LIGHT)),4.);
+    vec3 scatter = transmission*through*(.791+.409*glow);
+    DIFFUSE_LIGHT += LIGHT_COLOR*ATTENUATION*(front+scatter)/PI;
+}

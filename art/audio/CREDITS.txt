@@ -1,0 +1,59 @@
+AURORA  /  Sound effects
+
+These field recordings and Foley sounds are available under CC0 1.0 Universal.
+https://creativecommons.org/publicdomain/zero/1.0/
+Source files from Freesound. Edited, EQ'd, levelled, crossfaded and adapted
+for spatial playback in this game. The original creators are listed below.
+
+swell.ogg
+    Ocean-waves-binaural.WAV — L.Finck
+    https://freesound.org/people/L.Finck/sounds/636552/
+
+wake.ogg, spray.ogg, breaking.ogg
+    Sailing boat, bow wave (close perspective) — Pfannkuchn
+    https://freesound.org/people/Pfannkuchn/sounds/360631/
+
+chop.ogg
+    Choppy waves against a ship's bow — tiennotg
+    https://freesound.org/people/tiennotg/sounds/551436/
+
+gust.ogg
+    Strong Wind Recorded with Soundfield Microphone Manchester 1 — keirofinch
+    https://freesound.org/people/keirofinch/sounds/376535/
+
+shrouds.ogg
+    Storm wind whistling through harbour boat masts.wav — dangale
+    https://freesound.org/people/dangale/sounds/463373/
+
+blocks.ogg
+    Yacht rigging jingles in the wind — ceejay
+    https://freesound.org/people/ceejay/sounds/752726/
+
+rain.ogg
+    Rain heavy 2 (rural) — jmbphilmes
+    https://freesound.org/people/jmbphilmes/sounds/200272/
+
+thunder.ogg
+    230823 Thunder, dry distant rolling, R-07 EM272s, Stratford 12pm — TRP
+    https://freesound.org/people/TRP/sounds/717890/
+
+canvas.ogg
+    Flag Rustle 1, Foley, Close, Active — CHallSmith
+    https://freesound.org/people/CHallSmith/sounds/870601/
+
+snap.ogg
+    RAH_Flapping_Fabric_3.flac — _earthbound_
+    https://freesound.org/people/_earthbound_/sounds/57280/
+
+groan.ogg
+    shipcreaks1.wav — deleted_user_1371021
+    https://freesound.org/people/deleted_user_1371021/sounds/113361/
+
+planks.ogg
+    Creaking Wooden Floor — DBlover
+    https://freesound.org/people/DBlover/sounds/478667/
+
+timber.ogg
+    Squeaky Wooden Floor — DBlover
+    https://freesound.org/people/DBlover/sounds/541322/
+

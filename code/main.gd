@@ -1,0 +1,148 @@
+extends Node3D
+## This scene owns the simulation clock. Pausing freezes wave phase, sail
+## deformation, spray trajectories and the boat without blocking menu events.
+var nav = preload("res://code/navigation.gd").new()
+var water = preload("res://code/ocean.gd").new()
+var sky = preload("res://code/atmosphere.gd").new()
+var ship = preload("res://code/ship.gd").new()
+var camera = preload("res://code/camera_rig.gd").new()
+var spray = preload("res://code/spray.gd").new()
+var ui = preload("res://code/instruments.gd").new()
+var sound
+var light_mode := 0
+var quality := 2
+var paused := false
+var muted := false
+var hidden := false
+var last_window_mode := DisplayServer.WINDOW_MODE_MAXIMIZED
+var settings_path := "user://helm.cfg"
+var testing := false
+var step_timer := 0.
+const FIXED := 1./60.
+
+func _ready() -> void:
+	testing = get_tree().current_scene!=self or OS.get_cmdline_user_args().has("--qa")
+	if not testing: read_settings()
+	ship.name="Aurora"
+	sky.name="Atmosphere"
+	camera.name="View"
+	water.name="Water"
+	spray.name="Weather"
+	ui.name="Instruments"
+	for part in [sky,water,ship,camera,spray,ui]: add_child(part)
+	ui.command.connect(action)
+	if ResourceLoader.exists("res://code/soundscape.gd"):
+		sound=load("res://code/soundscape.gd").new()
+		sound.ship=ship
+		add_child(sound)
+	apply_quality()
+	water.advance(nav.time,nav.sea)
+	nav.buoyancy(0.,water.surface)
+	draw_world(0.)
+	instruments()
+
+func read_settings() -> void:
+	var cfg:=ConfigFile.new()
+	if cfg.load(settings_path)==OK:
+		quality=clampi(int(cfg.get_value("display","quality",2)),0,2)
+		muted=bool(cfg.get_value("sound","muted",false))
+		if cfg.get_value("display","fullscreen",false):
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+
+func save_settings() -> void:
+	if testing:return
+	var cfg:=ConfigFile.new()
+	cfg.set_value("display","quality",quality)
+	cfg.set_value("display","fullscreen",DisplayServer.window_get_mode()==DisplayServer.WINDOW_MODE_FULLSCREEN)
+	cfg.set_value("sound","muted",muted)
+	cfg.save(settings_path)
+
+func apply_quality() -> void:
+	water.quality(quality)
+	sky.quality(quality)
+	get_viewport().msaa_3d=[Viewport.MSAA_DISABLED,Viewport.MSAA_2X,Viewport.MSAA_4X][quality]
+	get_viewport().scaling_3d_scale=[.72,.905,1.][quality]
+
+func action(cmd:String) -> void:
+	match cmd:
+		"resume": paused=false
+		"pause": paused=not paused
+		"quit":
+			save_settings()
+			get_tree().quit()
+			return
+		"camera": camera.choose((camera.view+1)%3)
+		"reset": camera.choose(0)
+		"light": light_mode=(light_mode+1)%3
+		"weather0","weather1","weather2": nav.select_weather(cmd.right(1).to_int())
+		"mute":
+			muted=not muted
+			save_settings()
+		"quality":
+			quality=(quality+1)%3
+			apply_quality()
+			save_settings()
+		"fullscreen":
+			var mode:=DisplayServer.window_get_mode()
+			if mode==DisplayServer.WINDOW_MODE_FULLSCREEN:
+				DisplayServer.window_set_mode(last_window_mode)
+			else:
+				last_window_mode=mode
+				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+			save_settings()
+		"hide": hidden=not hidden
+	camera.dragging=false
+	if paused: draw_world(0.)
+	instruments()
+
+func _input(event:InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		var k:int=event.physical_keycode if event.physical_keycode else event.keycode
+		if k==KEY_ESCAPE: action("pause")
+		elif k==KEY_F11: action("fullscreen")
+		elif not paused:
+			match k:
+				KEY_C: action("camera")
+				KEY_T: action("light")
+				KEY_R: action("reset")
+				KEY_M: action("mute")
+				KEY_Q: action("quality")
+				KEY_H: action("hide")
+				KEY_1,KEY_KP_1: action("weather0")
+				KEY_2,KEY_KP_2: action("weather1")
+				KEY_3,KEY_KP_3: action("weather2")
+	elif not paused and event is InputEventMouse:
+		camera.mouse(event)
+
+func drive(dt:float,turn:float,sheet:float) -> void:
+	step_timer+=dt
+	while step_timer>=FIXED-.00000001:
+		nav.advance(FIXED,turn,sheet)
+		water.advance(nav.time,nav.sea)
+		nav.buoyancy(FIXED,water.surface)
+		step_timer-=FIXED
+	draw_world(dt)
+
+func draw_world(dt:float) -> void:
+	sky.setup(light_mode,nav.storm,water.mat)
+	ship.transform=nav.pose()
+	ship.update_ship(nav.time,nav.canvas,nav.lateral,nav.boom,nav.flag,nav.rudder,nav.storm)
+	camera.place(dt,ship,nav,water.surface)
+	water.update_view(camera,nav.pos,nav.fwd,nav.speed)
+	spray.update_spray(dt,nav.time,ship,nav.speed,nav.storm,nav.air_velocity(),camera,water.surface)
+
+func instruments() -> void:
+	ui.display_state({"heading":nav.heading,"speed":nav.speed,"wind_dir":nav.wind_dir,
+		"wind":nav.wind,"trim":nav.trim,"miles":nav.miles,"weather":nav.weather,
+		"light":light_mode,"camera":camera.view,"paused":paused,"muted":muted,
+		"hidden":hidden,"quality":quality})
+
+func _process(dt:float) -> void:
+	dt=minf(.16667,dt)
+	if not paused:
+		var turn:=float(Input.is_physical_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT))-float(Input.is_physical_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
+		var sheet:=float(Input.is_physical_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP))-float(Input.is_physical_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN))
+		drive(dt,turn,sheet)
+	if sound!=null:
+		sound.update_sound(dt,nav.time,nav.speed,nav.wind,nav.storm,nav.canvas,nav.attitude.z,nav.impact,camera.view!=0,muted,paused)
+	instruments()
