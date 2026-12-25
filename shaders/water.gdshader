@@ -121,9 +121,12 @@ void fragment(){
  float scatter=pow(forward_light,6.);
  vec3 ocean=vec3(.0017,.029,.052);
  float lift=clamp(.42+.224*wpos.y/max(.59,intensity.x)+.66*breaking,.0,1.3);
- float thickness=pow(lift,2.)*(.23+.77*scatter);
+ // A breaking lip transmits a directional key, not an equally strong
+ // turquoise light through a fully overcast sky.
+ float transmitted_key=scatter*(1.-smoothstep(.12,.93,storm));
+ float thickness=pow(lift,2.)*(.17+.74*transmitted_key);
  // Wavelength-dependent absorption and light transmitted through crests.
- vec3 trans=vec3(.006,.254,.237)*thickness;
+ vec3 trans=vec3(.009,.177,.179)*thickness;
  ocean+=vec3(.002,.031,.047)*lift+trans*1.42+vec3(.001,.011,.017)*NoL;
  ocean*=mix(vec3(1.),vec3(.63,.667,.763),storm);
  vec3 reflected_sky=radiance(normalize(vec3(R.x,abs(R.y),R.z)),3.68);
@@ -179,17 +182,24 @@ void fragment(){
  float turbulence=clamp(max(max(churn,bow),cap),0.,1.342);
  float lace=.52*film.z+.31*cells.z+.17*texB.z;
  float density=turbulence+.53*(patch-.5)+.28*(lace-.5);
- float edge_width=clamp(fwidth(density),.046,.17);
- float bubbles=smoothstep(.71-edge_width,.71+edge_width,density)
-               *smoothstep(.13,.68,turbulence);
+ // Concentration defines where the breaker is, not a binary white decal.
+ // Channel B is a measured-in-texture cellular lace: the dark pits must
+ // still expose underlying water even in a fully charged breaker.
+ float edge_width=clamp(fwidth(density),.035,.15);
+ float crest_cover=smoothstep(.59-edge_width,1.08+edge_width,density)
+                   *smoothstep(.14,.72,turbulence);
+ float lace_mask=clamp(.64*cells.z+.36*film.z+.19*(texB.z-.5),0.,1.);
+ float pore_edge=clamp(fwidth(lace_mask),.012,.11);
+ float bubble_film=smoothstep(.31-pore_edge,.72+pore_edge,lace_mask);
+ float bubbles=crest_cover*(.12+.85*bubble_film);
  bubbles*=1.-smoothstep(93.,422.,dist);
- // Low-contrast submerged bubbles linger even between patches of white.
+ // Dark water remains visible through the older, submerged aerated sheet.
  float bed=max(max(.71*froth.x,bow),cap);
- float foam_bed=smoothstep(.16,1.05,bed+.21*(patch-.5))*medium;
- vec3 milk=mix(vec3(.021,.271,.269),vec3(.044,.137,.17),storm);
- color=mix(color,milk,clamp(foam_bed*.494,0.,1.));
- vec3 white=vec3(.542,.687,.761)*(.61+.33*texA.b)+sun_color*NoL*.62;
- color=mix(color,white*mix(1.,.63,storm),bubbles);
+ float foam_bed=smoothstep(.19,1.08,bed+.21*(patch-.5))*medium;
+ vec3 milk=mix(vec3(.031,.172,.183),vec3(.051,.112,.139),storm);
+ color=mix(color,milk,clamp(foam_bed*.39,0.,1.));
+ vec3 white=vec3(.542,.662,.71)*(.69+.29*texA.b)+sun_color*NoL*.50;
+ color=mix(color,white*mix(1.,.65,storm),bubbles);
  vec3 mist=mix(vec3(.197,.325,.451),vec3(.276,.365,.458),storm)+sun_color*scatter*.237*(1.-storm);
  // At a grazing view, converge on the scene's own sky radiance, not a
  // fixed blue rim that remains blue during a sunset or overcast transition.
