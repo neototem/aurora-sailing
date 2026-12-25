@@ -11,6 +11,8 @@ const SOLAR_ANGLE=[.103,.836,.087]
 const HEIGHT=[.08130,.836,.07056]
 const AZIMUTH=[.383,-.37,.357]
 const SKY_ENERGY=[.485,1.62,.541]
+# More suspended spray under a low sun; the storm widens the horizon band.
+const SEA_HAZE=[.36,.12,.48]
 var env=Environment.new()
 var sky_material=ShaderMaterial.new()
 var sun=DirectionalLight3D.new()
@@ -36,14 +38,14 @@ func _ready():
  env.ambient_light_energy=.577
  env.reflected_light_source=Environment.REFLECTION_SOURCE_SKY
  env.tonemap_mode=Environment.TONE_MAPPER_ACES
- env.tonemap_exposure=1.04
+ env.tonemap_exposure=.98
  env.tonemap_white=5.0
  env.glow_enabled=true
- env.glow_intensity=.345
- env.glow_bloom=.022
- env.glow_strength=.915
- env.glow_hdr_threshold=1.38
- env.glow_hdr_scale=1.1
+ env.glow_intensity=.19
+ env.glow_bloom=0.
+ env.glow_strength=.70
+ env.glow_hdr_threshold=2.15
+ env.glow_hdr_scale=.82
  env.glow_blend_mode=Environment.GLOW_BLEND_MODE_ADDITIVE
  env.ssao_enabled=true
  env.ssao_radius=.642
@@ -52,9 +54,9 @@ func _ready():
  env.ssao_detail=1.16
  env.ssao_light_affect=.29
  env.adjustment_enabled=true
- env.adjustment_saturation=1.109
- env.adjustment_contrast=1.043
- env.adjustment_brightness=1.003
+ env.adjustment_saturation=1.025
+ env.adjustment_contrast=1.015
+ env.adjustment_brightness=1.
  world.environment=env
  add_child(world)
  sun.shadow_enabled=true
@@ -67,7 +69,7 @@ func _ready():
  sun.shadow_bias=.014
  sun.shadow_normal_bias=.718
  sun.shadow_blur=.813
- sun.light_angular_distance=.31
+ sun.light_angular_distance=.53
  sun.light_cull_mask=3
  sun.name="Sun"
  add_child(sun)
@@ -86,9 +88,9 @@ func setup(id:int,weather:float,water:ShaderMaterial):
   var az:float=AZIMUTH[id]
   var e:float=SOLAR_ANGLE[id]
   direction=Vector3(sin(az)*cos(e),sin(e),-cos(az)*cos(e)).normalized()
-  var incoming=direction
-  incoming.y=maxf(.212,direction.y)
-  sun.look_at(-incoming)
+  # Cast real shadows from the same azimuth and elevation as the HDR sun
+  # and ocean glint, even at golden hour. Local -Z is light travel.
+  sun.look_at(sun.global_position-direction,Vector3.UP)
   for mat in [sky_material,sea_mat]:
    mat.set_shader_parameter("panorama",data)
    mat.set_shader_parameter("rotation_y",SOURCE_AZIMUTH[id]-az)
@@ -96,15 +98,18 @@ func setup(id:int,weather:float,water:ShaderMaterial):
    mat.set_shader_parameter("to_sun",direction)
    mat.set_shader_parameter("sun_color",WARMTH[id])
    mat.set_shader_parameter("power_sky",SKY_ENERGY[id])
+   mat.set_shader_parameter("haze",SEA_HAZE[id])
   previous_weather=-1.
  if absf(weather-previous_weather)>.013:
   previous_weather=weather
   sky_material.set_shader_parameter("storm",weather)
   sea_mat.set_shader_parameter("storm",weather)
-  sun.light_energy=lerpf([3.17,3.282,3.62][id],.326,weather)
+  var clear_sun:=1.-smoothstep(.05,.97,weather)
+  sun.light_energy=lerpf(.24,[3.00,3.18,3.06][id],clear_sun)
   sun.light_color=Color.from_string(["ffe0b1","fff7e7","ffcf98"][id],Color.WHITE).lerp(Color("b5d2f2"),weather)
-  env.ambient_light_energy=lerpf(.645,.87,weather)
-  env.tonemap_exposure=lerpf([1.04,.966,1.02][id],1.2,weather)
+  env.ambient_light_energy=lerpf(.645,.81,weather)
+  fill.light_energy=lerpf(.29,.12,weather)
+  env.tonemap_exposure=lerpf([.98,.93,1.0][id],1.07,weather)
 func quality(level:int):
  env.ssao_enabled=level>=1
  env.glow_enabled=level>=1
