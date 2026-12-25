@@ -34,6 +34,7 @@ var previous_weather=-1.
 var current_storm=0.
 var world=WorldEnvironment.new()
 var skybox=Sky.new()
+var moon_sky:Sky
 var direction=Vector3.UP
 var fill=DirectionalLight3D.new()
 func _ready():
@@ -92,11 +93,35 @@ func _ready():
  fill.name="Sea bounce"
  add_child(fill)
  fill.look_at(fill.global_position + SEA_BOUNCE_AIM)
+# A Sky owns its filtered reflection/irradiance map. Reusing the daylight
+# map on a hard cut to moonlight leaves the ship sunlit while several
+# roughness layers are still being filtered. Keep the two domains apart;
+# each shader can still update its own clouds incrementally while sailing.
+func select_sky_domain(is_night:bool) -> void:
+ if is_night and moon_sky==null:
+  var moon_material:=ShaderMaterial.new()
+  moon_material.shader=WeatherSky
+  moon_material.set_shader_parameter("lunar_atlas",preload("res://art/lroc_color_poles_1k.jpg"))
+  moon_sky=Sky.new()
+  moon_sky.radiance_size=Sky.RADIANCE_SIZE_128
+  moon_sky.process_mode=Sky.PROCESS_MODE_INCREMENTAL
+  moon_sky.sky_material=moon_material
+ var next_sky:Sky = moon_sky if is_night else skybox
+ if env.sky==next_sky:
+  return
+ env.sky=next_sky
+ sky_material=next_sky.sky_material
+ # Rebind the current clock/flash when returning to a dormant material,
+ # even if the captain cycled modes with the simulation paused.
+ last_sky_frame=-1
+ last_squall_frame=-1
+ last_flash=-1.
 func setup(id:int,weather:float,water:ShaderMaterial):
  sea_mat=water
  if time_id!=id:
   time_id=id
   night_mode=id==3
+  select_sky_domain(night_mode)
   if night_mode and catalog==null:
    catalog=load("res://art/starmap_2020_4k.exr")
    sky_material.set_shader_parameter("stars",catalog)
