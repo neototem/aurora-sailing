@@ -23,6 +23,9 @@ func straight(water, times: Array) -> void:
   tick(water,t,Vector2(3.*t,0.),Vector2.RIGHT,3.)
 
 func _initialize() -> void:
+ check(OCEAN.reflection_extent(Vector2i(960,540),2)==Vector2i(653,367),"small high-tier mirror sizing")
+ check(OCEAN.reflection_extent(Vector2i(1920,1080),2)==Vector2i(1280,720),"1080p high-tier cap")
+ check(OCEAN.reflection_extent(Vector2i(1920,1080),1)==Vector2i(640,360),"medium mirror sizing")
  var fine=make_ocean()
  var coarse=make_ocean()
  var times: Array=[]
@@ -41,13 +44,13 @@ func _initialize() -> void:
  tick(fine,2.06,Vector2(3.*2.06,0.),Vector2.RIGHT,3.)
  check(frozen==fine.track,"pause changed wake history")
  # Turn about the stern: only the new live station should know today's heading.
- var stern:=Vector2(3.*2.06-8.61,0.)
- tick(fine,2.12,stern+Vector2.UP*8.61,Vector2.UP,3.)
+ var stern:=Vector2(3.*2.06-OCEAN.WAKE_STERN,0.)
+ tick(fine,2.12,stern+Vector2.UP*OCEAN.WAKE_STERN,Vector2.UP,3.)
  check(fine.track[3]==frozen[3],"turn dragged a previous deposit")
  var reset:=Vector2(100.,200.)
  tick(fine,2.15,reset,Vector2.UP,0.)
  for s: Vector4 in fine.track_uniform:
-  check(is_zero_approx(s.w) and Vector2(s.x,s.y).distance_to(reset-Vector2.UP*8.61)<.0001,"teleport left ghost foam")
+  check(is_zero_approx(s.w) and Vector2(s.x,s.y).distance_to(reset-Vector2.UP*OCEAN.WAKE_STERN)<.0001,"teleport left ghost foam")
  # Stopped vessel should leave no fresh emissive/white surface behind it.
  for i in 300: tick(fine,2.15+i/20.,reset,Vector2.UP,0.)
  for s: Vector4 in fine.track_uniform: check(is_zero_approx(s.w),"stationary vessel produced foam")
@@ -62,7 +65,7 @@ func _initialize() -> void:
  coarse.mirror.free()
  coarse.free()
  if failures.is_empty():
-  print("OCEAN_WAKE_OK rate_invariance stations=24 pause turn teleport stop rewind")
+  print("OCEAN_WAKE_OK rate_invariance stations=24 pause turn teleport stop rewind mirror_extent")
   quit(0)
  else:
   for failure in failures: printerr(failure)

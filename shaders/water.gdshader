@@ -95,7 +95,7 @@ void vertex(){
   // The nearest deposited segment supplies both width and material coordinates.
   // Interpolate age *along* it: whitening no longer jumps every station or
   // slews around old water when today's heading changes.
-  vec4 prev=vec4(origin-heading*7.8,0.,stern[0].w);
+  vec4 prev=vec4(stern[0].xy+heading*.7,0.,stern[0].w);
   float best=150.;
   vec4 hit=vec4(0.);
   for(int i=0;i<24;i++){
@@ -189,7 +189,20 @@ void fragment(){
   vec4 v=reflected_clip*vec4(lookup,1.);
   vec2 coords=v.xy/max(.01,v.w)*vec2(.5,-.5)+.5;
   vec2 wobble=vec2(dot(N.xz,vec2(eye.z,-eye.x)),dot(N.xz,eye.xz));
-  coords+=wobble*vec2(.32,.59)*clamp(17./dist,.2,1.7);
+  // Near the waterline a reflected ray travels almost no lateral distance
+  // before hitting the hull. Pin its contact, then gradually release the
+  // distortion as reflected objects recede across the waves. A soft limit
+  // prevents a single steep FFT facet smearing the entire hull silhouette.
+  // Half-beam fit to the baked ship.res Y=0 triangle intersections, not
+  // a generic ellipse. Body stations -9.5..10.5 m fit within 4.4 cm;
+  // the broad easing band accommodates the boat's roll and pitch.
+  float station=clamp(local.y,-9.903,11.048);
+  float half_beam=max(.12,2.72354-station*(.054794+.0179913*station));
+  vec2 gap_axes=vec2(abs(local.x)-half_beam,max(-9.903-local.y,local.y-11.048));
+  float gap=length(max(gap_axes,vec2(0.)));
+  float contact_lock=mix(.16,1.,smoothstep(.05,4.2,gap));
+  vec2 reflection_offset=wobble/(1.+.84*length(wobble));
+  coords+=reflection_offset*vec2(.32,.59)*contact_lock*clamp(17./dist,.2,1.7);
   vec4 reflection=texture(mirror,coords);
   float clipper=smoothstep(.0,.039,min(min(coords.x,coords.y),min(1.-coords.x,1.-coords.y)));
   shadow=clipper*reflection.a*(1.-smoothstep(47.,76.,length(r)));

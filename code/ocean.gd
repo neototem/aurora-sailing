@@ -26,6 +26,7 @@ var track=PackedVector4Array()
 # Slot 0 is live; subsequent stations were deposited at a fixed cadence.
 # Keep world positions, not hull-relative offsets, so a tack leaves a curved wake.
 const TRACK_INTERVAL := .54
+const WAKE_STERN := 9.903 # aft extent of ship.res at its design waterline
 var track_uniform := PackedVector4Array()
 var last_track := -1.
 var last_view_time := -1.
@@ -169,9 +170,13 @@ func update_view(cam:Camera3D,center:Vector2,forward:Vector2,speed:float):
  mat.set_shader_parameter("boat_speed",speed)
  update_wake(center,forward,speed)
  if quality_level<1:return
- var view_size=get_viewport().get_visible_rect().size
- var w=clampi(roundi(view_size.x*.68),384,1280) if quality_level==2 else 640
- var new_size=Vector2i(w,maxi(64,roundi(w*view_size.y/maxf(view_size.x,1.))))
+ # canvas_items reports design coordinates (e.g. 1600 at a real 960 px).
+ # Allocate reflection pixels against the rendered target, not UI layout units.
+ var viewport:=get_viewport()
+ var pixel_extent:=Vector2i(viewport.get_visible_rect().size)
+ if viewport is Window: pixel_extent=(viewport as Window).size
+ elif viewport is SubViewport: pixel_extent=(viewport as SubViewport).size
+ var new_size:=reflection_extent(pixel_extent,quality_level)
  if mirror.size!=new_size:mirror.size=new_size
  var eye=cam.global_position
  var axis=cam.global_basis
@@ -188,8 +193,12 @@ func update_view(cam:Camera3D,center:Vector2,forward:Vector2,speed:float):
  mat.set_shader_parameter("reflected_clip",projection)
 
 
+static func reflection_extent(pixel_extent:Vector2i,quality_id:int)->Vector2i:
+ var width:=clampi(roundi(pixel_extent.x*.68),384,1280) if quality_id==2 else 640
+ return Vector2i(width,maxi(64,roundi(width*float(pixel_extent.y)/maxf(pixel_extent.x,1.))))
+
 func update_wake(center:Vector2,forward:Vector2,speed:float):
- var tip := center-forward*8.61
+ var tip := center-forward*WAKE_STERN
  var strength := clampf(speed*.205,0.,1.12)
  var dt: float = sea_clock-last_view_time
  if last_view_time<0.:
