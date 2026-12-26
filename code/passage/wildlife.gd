@@ -64,6 +64,7 @@ func setup(water,common,gulls,school,clock,bus:StringName)->void:
 		add_child(body)
 		body.setup(water)
 		body.surface_event.connect(surface.cue)
+	whale.launch.connect(surface.cue)
 	add_child(optics)
 	optics.setup(water,[pod,whale])
 
@@ -219,6 +220,9 @@ func _observe(dt:float,nav,cam:Camera3D)->void:
 			_direction=Vector2(axis.x,axis.z).normalized()
 	elif dt>.0:
 		var dp:=point-Vector2(_last_pos.x,_last_pos.z)
+		# Blows and flukes move around on the body, independently of
+		# its course. Keep that movement out of the camera azimuth.
+		if big:dp=whale._heading*dt*3.
 		if dp.length()>dt*.81 and dp.length()<dt*52.:
 			var axis:=dp.normalized()
 			_direction=_direction.rotated(_direction.angle_to(axis)*(1.-exp(-dt*(1.24 if big else 3.25))))

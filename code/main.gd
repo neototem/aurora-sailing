@@ -87,6 +87,7 @@ func _ready() -> void:
 	add_child(wildlife)
 	wildlife.setup(water,dolphins,seabirds,marine,sun_clock,sound.mix_bus)
 	wildlife.surface.mute(muted)
+	wildlife.surface.pressure_pulse.connect(wake.inject)
 	ui.add_child(chart)
 	chart.setup(nav,pilot,logbook,wildlife,sun_clock)
 	logbook.sample(nav)

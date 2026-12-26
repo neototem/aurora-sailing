@@ -4,6 +4,9 @@ extends Node3D
 
 signal surface_event(where: Vector3, velocity: Vector3, size: float, kind: String)
 
+signal launch(where: Vector3, velocity: Vector3, scale_m: float, effect: String)
+var _departed_surface:=false
+
 const MODEL = preload("res://art/fauna/whale.glb")
 const HIDE = preload("res://shaders/fauna/whale.gdshader")
 const MIST = preload("res://shaders/fauna/whale_blow.gdshader")
@@ -179,6 +182,7 @@ func _arrive(nav) -> void:
 	_out_of_water = false
 	_fluked = false
 	_impacted = false
+	_departed_surface=false
 	_breaths = 0
 	_alive = true
 	_animal.visible = true
@@ -353,6 +357,11 @@ func _point(local: Vector3) -> Vector3:
 func _surface(t: float,flight: float,head: Vector3,tail: Vector3,speed: float,level: float,nav) -> void:
 	var surge := Vector3(_heading.x,0.,_heading.y)
 	var contact := _animal.global_position.y-level < .52 or flight > AIRTIME+.24
+	if _breach and not _departed_surface and flight>=-.21 and _escape<=.0:
+		_departed_surface=true
+		var exit_point:=_animal.global_position
+		exit_point.y=level
+		launch.emit(exit_point,surge*speed+Vector3.UP*LAUNCH_SPEED,4.21,"rise")
 	if _breach and not _impacted and flight > AIRTIME*.57 and contact:
 		_impacted = true
 		if _escape < .4:

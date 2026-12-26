@@ -26,6 +26,14 @@ var last_forward := Vector2.UP
 var last_time := -1.
 var stage := 0.
 var material:ShaderMaterial
+var impulses:Array[Vector4]=[]
+
+# Transmit one impulse per crossing only. The compact cloud of entrained
+# air and the free wave then evolve with the same lattice as the bow wake.
+func inject(point:Vector2,radius:float,velocity:float)->void:
+	if not active or impulses.size()>=8:return
+	if point.distance_squared_to(anchor)>8192.:return
+	impulses.append(Vector4(point.x,point.y,radius,velocity))
 
 func configure(m:ShaderMaterial):
 	material=m
@@ -91,6 +99,7 @@ func _try_allocate() -> bool:
 func advect(delta:Vector2)->void:
 	if not active or delta==Vector2.ZERO:return
 	cell_drift=(cell_drift+delta).posmod(DX)
+	for i in impulses.size():impulses[i]+=Vector4(delta.x,delta.y,.0,.0)
 	anchor+=delta
 	last_pos+=delta
 
@@ -99,6 +108,7 @@ func simulate(t:float,p:Vector2,fwd:Vector2,speed:float,impact:float,turn:float,
 		allocation_requested=true
 		RenderingServer.call_on_render_thread(_allocate)
 	if not prepared or quality==0:
+		impulses.clear()
 		if active:material.set_shader_parameter("wake_on",false)
 		active=false
 		last_time=-1.
@@ -131,6 +141,16 @@ func simulate(t:float,p:Vector2,fwd:Vector2,speed:float,impact:float,turn:float,
 		last_time+=freq
 		var pc:=PackedFloat32Array([move.x,move.y,offset.x,offset.y,
 			direction.x,direction.y,speed,freq,last_time,impact,turn,float(reset and i==0)])
+		# Push constants are 112 bytes, below the Vulkan minimum of 128.
+		# The solver consumes each crossing once, even at 120 fps.
+		pc.resize(28)
+		if not impulses.is_empty():
+			for j in mini(4,impulses.size()):
+				var pulse:Vector4=impulses.pop_front()
+				pc[12+4*j]=pulse.x-next.x
+				pc[13+4*j]=pulse.y-next.y
+				pc[14+4*j]=pulse.z
+				pc[15+4*j]=pulse.w
 		constants.append(pc.to_byte_array())
 		anchor=next
 		cursor=1-cursor
@@ -147,6 +167,7 @@ func simulate(t:float,p:Vector2,fwd:Vector2,speed:float,impact:float,turn:float,
 # texture. Its texels, velocity and persistent foam must not be reset.
 func translate_domain(shift:Vector2) -> void:
 	anchor-=shift
+	for i in impulses.size():impulses[i]-=Vector4(shift.x,shift.y,0.,0.)
 	last_pos-=shift
 	if is_instance_valid(material):
 		material.set_shader_parameter("wake_anchor",anchor)
@@ -159,7 +180,7 @@ func _dispatch(index:int,constants:Array[PackedByteArray]):
 		if i>0:rd.compute_list_add_barrier(cmd)
 		index=1-index
 		rd.compute_list_bind_uniform_set(cmd,bindings[index],0)
-		rd.compute_list_set_push_constant(cmd,constants[i],48)
+		rd.compute_list_set_push_constant(cmd,constants[i],constants[i].size())
 		rd.compute_list_dispatch(cmd,SIZE/8,SIZE/8,1)
 	rd.compute_list_end()
 

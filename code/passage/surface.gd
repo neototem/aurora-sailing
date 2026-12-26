@@ -1,6 +1,7 @@
 extends Node3D
 ## Pool impact sprites, moving bubble slicks and sound sources. Impact points
 ## are left at the crossing, never parented to the moving animal or the hull.
+signal pressure_pulse(point:Vector2,radius:float,velocity:float)
 const SPRAY=preload("res://shaders/passage/splash.gdshader")
 const WATER=preload("res://art/audio/fauna/splash.wav")
 const SLAM=preload("res://art/audio/fauna/breach.wav")
@@ -70,7 +71,7 @@ func mute(value:bool)->void:
 
 func cue(point:Vector3,velocity:Vector3,size:float,kind:String)->void:
 	_uid+=1
-	var whale:=kind=="whale"
+	var whale:=kind=="whale" or kind=="rise"
 	var spout:=kind=="blow"
 	var bird:=kind=="bird"
 	var energy:=clampf(size*.48,.22,3.24)
@@ -79,6 +80,8 @@ func cue(point:Vector3,velocity:Vector3,size:float,kind:String)->void:
 		if spout:energy=.42
 		rings.append(Vector4(point.x,point.z,.001,energy))
 	if not bird and not spout:
+		var pulse:=clampf(size*(.16+.045*absf(velocity.y)),.14,1.9)
+		pressure_pulse.emit(Vector2(point.x,point.z),clampf(size*.51,.39,3.2),pulse*(-.68 if velocity.y>.0 else 1.))
 		var plume:=pools[_cursor]
 		_cursor=(_cursor+1)%POOL
 		plume.position=point
@@ -93,7 +96,7 @@ func cue(point:Vector3,velocity:Vector3,size:float,kind:String)->void:
 		mat.set_shader_parameter("size_m",size)
 		mat.set_shader_parameter("scatter_seed",_uid*.284)
 		plume.multimesh.visible_instance_count=mini(CAP,roundi((247 if not whale else 1512)*[.31,.63,1.][tier]))
-	if _paused:return
+	if _paused or kind=="rise":return
 	if kind=="dolphin":
 		if _time-_last_wet<.22:return
 		_last_wet=_time

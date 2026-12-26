@@ -16,6 +16,7 @@ layout(push_constant,std430) uniform Boat {
     float impact;
     float yaw;
     float reset;
+    vec4 impulse[4];
 } boat;
 const float CELL=.25;
 const float RES=512.;
@@ -89,6 +90,24 @@ void main() {
         vel=0.;
         white=s*(wake*.96+trail*exp(-age*.297));
         air=s*(wake+trail*exp(-age*.152));
+    }
+    // Gaussian pressure dip with a compensating rim. Its area integral
+    // is zero, so each animal crossing redistributes water without
+    // creating a persistent rise. The void fraction outlasts the film.
+    if (boat.impulse[0].z>0.0) {
+        for(int i=0;i<4;i++) {
+            vec4 event=boat.impulse[i];
+            if(event.z<=0.) break;
+            vec2 r=(world-event.xy)/event.z;
+            float u=dot(r,r);
+            if (u>10.) continue;
+            float signal=(u-1.)*exp(-u)*event.w;
+            vel+=signal;
+            h+=dt*signal;
+            float gas=min(1.,abs(event.w)*1.84)*exp(-u*.375);
+            white+=(1.-white)*gas;
+            air+=(1.-air)*gas;
+        }
     }
     float border=1.-smoothstep(59.,63.69,max(abs(world.x),abs(world.y)));
     imageStore(new_field,id,vec4(clamp(h,-.57,.74),clamp(vel,-2.36,2.36),
