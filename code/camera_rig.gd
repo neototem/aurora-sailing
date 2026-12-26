@@ -59,12 +59,15 @@ func deck_interact()->void:
 		if not helm_reach():return
 		# Take the wheel from where the player actually stands, without jumping
 		# back to a magic camera marker. Re-selecting station C restores defaults.
-		helm_eye=Vector3(walker.feet.x,Walker.floor_height(walker.feet)+walker.eye_height,walker.feet.y)
+		helm_eye=Vector3(walker.feet.x,Walker.floor_height(walker.feet)+walker.rendered_eye_height,walker.feet.y)
 		helm_deck_stance=true; view=2; walking=false;set_walk_capture(false)
 		return
 	if view==0:choose(2)
 	var eye:=BOW_EYE if view==1 else helm_eye
 	if not walker.board(eye):return
+	# Preserve the current view on entry even if the fixed station was still
+	# easing toward its previous target. Captured look itself must not lag.
+	if not snap: orbit=yaw;tilt=pitch
 	walking=true;dragging=false;set_walk_capture(true)
 
 func choose(mode: int) -> void:
@@ -109,8 +112,10 @@ func _gain(rate: float, dt: float) -> float:
 
 func place(dt: float, ship: Node3D, nav, water: Callable) -> void:
 	var aim := _gain(19.0, dt)
-	yaw = lerp_angle(yaw, orbit, aim)
-	pitch = lerpf(pitch, tilt, aim)
+	# Follow an explicit first-person look input on the next drawn frame.
+	# Inertia belongs to the crane, hull and optical zoom, not the player's neck.
+	yaw = orbit if walking else lerp_angle(yaw, orbit, aim)
+	pitch = tilt if walking else lerpf(pitch, tilt, aim)
 	distance_scale = lerpf(distance_scale, zoom, _gain(9.73, dt))
 	follow = lerp_angle(follow, float(nav.heading), _gain(3.48, dt))
 	_course_lead = lerpf(_course_lead, clampf(float(nav.yaw_rate) * 0.42, -0.115, 0.115), _gain(2.3, dt))
@@ -157,13 +162,16 @@ func _deck(ship: Node3D, nav, dt:float) -> void:
 	fov = rad_to_deg(2.0 * atan(tan(deg_to_rad(base_fov) * 0.5) * distance_scale))
 	var local:=BOW_EYE if view==1 else helm_eye
 	if walking:
-		walker.move(dt,yaw)
-		local=walker.local_eye(ship,dt)
+		if free_look: walker.move(dt,yaw,ship.global_basis.transposed()*HORIZON)
+		else: walker.stop()
+		# The existing level-horizon comfort control eases out even the small
+		# step translation; no forced head tilt, side sway or FOV animation.
+		local=walker.local_eye(ship,dt,_hull_follow)
 		eye_bias=lerpf(eye_bias,0.,1.-exp(-3.8*dt))
 	elif not helm_deck_stance: eye_bias=.165 if view==1 else .233
 	var eye := ship.to_global(local)
 	# The feet follow the real deck rigidly, but a sailor stabilizes their gaze
-	# against high-frequency pitch and heel. Do not invent independent head bob.
+	# against high-frequency pitch and heel. No idle head oscillation.
 	# At the wheel, the resting gaze looks a little into the turn.
 	# Suppress that lead when looking along a rail or using the spyglass.
 	var lead := _course_lead * (1.-smoothstep(.10,.72,absf(yaw))) * minf(distance_scale,1.)
