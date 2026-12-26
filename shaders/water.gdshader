@@ -287,7 +287,7 @@ void fragment(){
  float solar=(.027+.27*pow(1.-max(.01,dot(eye,H)),5.))*distribution;
  solar*=smoothstep(-.11,.067,dot(N,to_sun))*(1.-storm)*(1.-shadow);
  solar+=.133*pow(NoH,56.)*scatter*(1.-storm);
- solar*=mix(1.,.216,night)*(1.-.481*veil);
+ solar*=mix(1.,.216,night)*(1.-.481*veil)*light_visibility*(1.-.846*sea_fog);
  // Foam accumulates where the FFT displacement compresses. Its history
  // persists after the crest breaks and decays independently at each scale.
  // World-space foam drifts through the hull pressure envelope. A wave
@@ -367,6 +367,11 @@ void fragment(){
  glitter=min(vec3(21.),sun_color*solar*(1.-bubbles)*(1.-far_haze));
  if(night>.5 && length(r)<28.){
   glitter+=lamp_glints(wpos,N,eye)*(1.-bubbles*.81)*(1.-smoothstep(18.,28.,length(r)));
+ }
+ if(sea_fog>.001){
+  float fog_transmission=exp(-.00534*sea_fog*sea_fog*dist);
+  shaded=mix(fog_color,shaded,fog_transmission);
+  glitter*=fog_transmission;
  }
  NORMAL=normalize(mat3(VIEW_MATRIX)*N);
  ALBEDO=vec3(1.);

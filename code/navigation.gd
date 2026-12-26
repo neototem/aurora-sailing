@@ -67,6 +67,18 @@ var depth_at_stem := 0.
 var fwd := Vector2(sin(heading),-cos(heading))
 var side := Vector2(-fwd.y,fwd.x)
 var log_distance := Vector2i.ZERO
+var climate = preload("res://code/passage/climate.gd").new()
+var ground_velocity := Vector2.ZERO
+var water_miles := 0.0
+# The heel and rudder use velocity through water. The log and wind vane
+# account for the charted drift of that water mass over the ground.
+func absolute_x() -> float:
+	return float(log_distance.x)+pos.x
+func absolute_z() -> float:
+	return float(log_distance.y)+pos.y
+func ground_bearing() -> float:
+	return fposmod(atan2(ground_velocity.x,-ground_velocity.y),TAU) if ground_velocity.length_squared()>.0001 else heading
+
 
 var _sway := 0.0       # through-water sideways speed, m/s
 var _boom_rate := 0.0
@@ -100,7 +112,8 @@ func set_manual_sheet(enabled:bool) -> void:
 
 func _apparent_flow() -> Vector2:
 	var rel := wind_dir-heading
-	return Vector2(wind*cos(rel)-speed, wind*sin(rel)-_sway)
+	return Vector2(wind*cos(rel)-speed-climate.current.dot(fwd),
+		wind*sin(rel)-_sway-climate.current.dot(side))
 
 ## The vane points to the wind source. Screen space is (starboard, astern);
 ## this uses the same air and through-water velocities as the rig.
@@ -116,11 +129,15 @@ func air_velocity() -> Vector3:
 	return Vector3(sin(wind_dir),0.,-cos(wind_dir))*wind
 
 func select_weather(id:int,instant := false) -> void:
+	climate.set_automatic(false)
 	weather = clampi(id,0,2)
 	if instant:
 		sea = WAVE_HEIGHT[weather]
 		wind = AIR_SPEED[weather]
 		storm = float(weather == 2)
+		climate.rain = storm
+		climate.cloud = storm
+		climate.fog = 0.
 		first = true
 		_wave_entry_decel = 0.0
 
@@ -128,12 +145,7 @@ func advance(dt:float, turn:float, hoist:float, ease:float = 0.) -> void:
 	if dt <= 0.0:
 		return
 	time += dt
-	var gust := sin(time*.77+.352*sin(.21*time))*.023+sin(.261*time)*.045
-	var air:float = AIR_SPEED[weather]*(1.+gust)
-	sea = lerpf(sea,WAVE_HEIGHT[weather],1.-exp(-dt*.368))
-	wind = lerpf(wind,air,1.-exp(-dt*.721))
-	storm = lerpf(storm,float(weather == 2),1.-exp(-dt*.43))
-	wind_dir = -.26+.103*sin(.112*time)+.16*sin(.051*time)+.019*sin(.392*time)
+	climate.apply(self,dt)
 	trim = clampf(trim+clampf(hoist,-1.,1.)*dt*.498,0.,1.)
 	canvas = lerpf(canvas,trim,1.-exp(-3.42*dt))
 	rudder = lerpf(rudder,clampf(turn,-1.,1.),1.-exp(-dt*3.97))
@@ -232,8 +244,10 @@ func advance(dt:float, turn:float, hoist:float, ease:float = 0.) -> void:
 	speed = maxf(0.,speed*cos(yaw_step)+_sway*sin(yaw_step))
 	_sway = _sway*cos(yaw_step)-previous_speed*sin(yaw_step)
 	var velocity := fwd*speed+side*_sway
-	pos += velocity*dt
-	miles += dt*velocity.length()/1852.
+	water_miles += dt*velocity.length()/1852.
+	ground_velocity = velocity+climate.current
+	pos += ground_velocity*dt
+	miles += dt*ground_velocity.length()/1852.
 
 func _equilibrium_roll(load_angle:float) -> float:
 	# Solve load = theta + c*theta^3 at initial immersion. This avoids a

@@ -14,13 +14,14 @@ vec3 star_field(vec3 ray){
  vec2 uv=vec2(.5-(angle+4.612+sky_clock*.000072921)*.159155,.5-declination*.31831);
  vec3 luminous=textureLod(stars,uv,0.).rgb;
  float extinction=smoothstep(.018,.297,ray.y);
- float contrast=.15+.85*smoothstep(.024,.46,distance(ray,to_sun));
+ float contrast=.15+.85*smoothstep(.024,.46,distance(ray,moving_day?lunar_direction:to_sun));
  return pow(max(vec3(0.),luminous),vec3(1.85))*(.617*extinction*contrast);
 }
 vec3 moon_disc(vec3 ray,float r){
  float radius=.0114;
- vec3 right=normalize(cross(to_sun,vec3(0.,1.,0.)));
- vec3 top=cross(right,to_sun);
+ vec3 moon_axis=moving_day?lunar_direction:to_sun;
+ vec3 right=normalize(cross(moon_axis,vec3(0.,1.,0.)));
+ vec3 top=cross(right,moon_axis);
  vec2 xy=vec2(dot(ray,right),dot(ray,top))/radius;
  float alpha=1.-smoothstep(radius-.00056,radius+.00056,r);
  float z=sqrt(max(.00001,1.-dot(xy,xy)));
@@ -35,20 +36,23 @@ vec3 moon_disc(vec3 ray,float r){
 void sky() {
  vec3 d=normalize(EYEDIR);
  vec3 sky_col=radiance(d,0.0);
- float r=length(d-to_sun);
- if(AT_CUBEMAP_PASS){
-  COLOR=sky_col;
- }else if(night>.5){
-  float veil=night_clouds(d,0.);
-  vec3 celestial=star_field(d)*(1.-veil);
-  if(r<.013) celestial+=moon_disc(d,r)*(1.-.72*veil);
-  celestial+=vec3(.132,.209,.361)*(.00036/(.00032+r*r));
-  COLOR=sky_col+celestial*(1.-front_coverage(d));
- }else{
-  // Apparent solar diameter and short-range aureole from the verified daylight pass.
-  float halo=.22*exp(-4300.0*r*r);
-  float disc=1.-smoothstep(.0040,.00525,r);
-  float clear_sun=1.-smoothstep(.05,.97,storm);
-  COLOR=sky_col+clear_sun*sun_color*(halo+7.0*disc);
+ if(!AT_CUBEMAP_PASS){
+  float transmission=1.-sea_fog*(1.-smoothstep(.024,.86,d.y));
+  if(night>0.){
+   float r=length(d-(moving_day?lunar_direction:to_sun));
+   float veil=night_clouds(d,0.);
+   vec3 celestial=star_field(d)*(1.-veil);
+   if(r<.013) celestial+=moon_disc(d,r)*(1.-.72*veil);
+   celestial+=vec3(.132,.209,.361)*(.00036/(.00032+r*r));
+   sky_col+=celestial*(1.-front_coverage(d))*transmission*night;
+  }
+  if(night<1.){
+   float sr=length(d-(moving_day?solar_path.xyz:to_sun));
+   float halo=.22*exp(-4300.0*sr*sr);
+   float disc=1.-smoothstep(.0040,.00525,sr);
+   float clear_sun=1.-smoothstep(.05,.97,storm);
+   sky_col+=clear_sun*sun_color*(halo+7.*disc)*(1.-night)*transmission;
+  }
  }
+ COLOR=sky_col;
 }

@@ -30,6 +30,9 @@ var detail_origin:=Vector2.ZERO
 # repeatedly rounding the 7.872 m capillary offset accumulates drift.
 var domain_x := 0.0
 var domain_z := 0.0
+var carried_x := 0.
+var carried_z := 0.
+var track_drift := Vector2.ZERO
 const SEA_RADIUS := 6371000.0
 const GRID_REACH := 80000.0
 const ORIGINAL_REACH := 2664.0
@@ -249,19 +252,35 @@ func update_view(cam:Camera3D,center:Vector2,forward:Vector2,speed:float):
  var projection=flip.get_camera_projection()*Projection(flip.global_transform.affine_inverse())
  mat.set_shader_parameter("reflected_clip",projection)
 
+# Move the FFT bands and all six deep-water phases through the local
+# frame. Keep geometric curvature and regional optical sampling fixed to
+# chart coordinates. Positions stay precise over multi-day voyages.
+func advect(delta:Vector2):
+ if delta==Vector2.ZERO:return
+ carried_x+=delta.x
+ carried_z+=delta.y
+ track_drift+=delta
+ _set_water_origin(-delta)
+
 func translate_domain(shift:Vector2):
  domain_x+=shift.x
  domain_z+=shift.y
- detail_origin=Vector2(fposmod(domain_x,10000.),fposmod(domain_z,10000.))
+ _set_water_origin(shift)
+ swell_state(sea_clock,amp.x)
+ _move_stations(shift)
+
+func _set_water_origin(shift:Vector2):
+ detail_origin=Vector2(fposmod(domain_x-carried_x,10000.),fposmod(domain_z-carried_z,10000.))
  mat.set_shader_parameter("detail_origin",detail_origin)
  for i in TRAINS.size():
   var v:Vector4=TRAINS[i]
   var advance_phase:float=TAU/v.x*(shift.x*sin(v.y)-shift.y*cos(v.y))
   phase_shift[i]=fposmod(phase_shift[i]+advance_phase,TAU)
- swell_state(sea_clock,amp.x)
  for k in 3:
-  offsets[k]=Vector2(fposmod(domain_x,SIZE[k]),fposmod(domain_z,SIZE[k]))
+  offsets[k]=Vector2(fposmod(domain_x-carried_x,SIZE[k]),fposmod(domain_z-carried_z,SIZE[k]))
   mat.set_shader_parameter(SHIFT_UNIFORMS[k],offsets[k])
+
+func _move_stations(shift:Vector2):
  for i in track.size():
   var stamp=track[i]
   track[i]=Vector4(stamp.x-shift.x,stamp.y-shift.y,stamp.z,stamp.w)
@@ -341,6 +360,9 @@ static func reflection_extent(pixel_extent:Vector2i,quality_id:int)->Vector2i:
  return Vector2i(width,maxi(64,roundi(width*float(pixel_extent.y)/maxf(pixel_extent.x,1.))))
 
 func update_wake(center:Vector2,forward:Vector2,speed:float):
+ if track_drift!=Vector2.ZERO:
+  _move_stations(-track_drift)
+  track_drift=Vector2.ZERO
  var tip := center-forward*WAKE_STERN
  var strength := clampf(speed*.205,0.,1.12)
  var dt: float = sea_clock-last_view_time

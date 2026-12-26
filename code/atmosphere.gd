@@ -83,10 +83,10 @@ func _ready():
  sun.shadow_normal_bias=.718
  sun.shadow_blur=.813
  sun.light_angular_distance=.53
- sun.light_cull_mask=3
+ sun.light_cull_mask=7
  sun.name="Sun"
  add_child(sun)
- fill.light_cull_mask=1
+ fill.light_cull_mask=5
  fill.shadow_enabled=false
  fill.light_color=SEA_BOUNCE_COLOR
  fill.light_energy=.383
@@ -124,7 +124,7 @@ func setup(id:int,weather:float,water:ShaderMaterial):
   select_sky_domain(night_mode)
   if night_mode and catalog==null:
    catalog=load("res://art/starmap_2020_4k.exr")
-   sky_material.set_shader_parameter("stars",catalog)
+  if night_mode: sky_material.set_shader_parameter("stars",catalog)
   # Night uses its own softly illuminated atmosphere and natural moon colour.
   # Never leave the daylight grading active after switching into night.
   env.glow_intensity=.398 if night_mode else .19

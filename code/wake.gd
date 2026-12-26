@@ -17,6 +17,7 @@ var active := false
 var prepared := false
 var cursor := 0
 var anchor := Vector2.ZERO
+var cell_drift := Vector2.ZERO
 var last_pos := Vector2.ZERO
 var last_forward := Vector2.UP
 var last_time := -1.
@@ -82,6 +83,14 @@ func _try_allocate() -> bool:
 		if not bindings[i].is_valid():return false
 	return true
 
+# Follow the current by carrying the simulation lattice, never by filtering
+# the wave-height texture a fraction of a texel on every physics tick.
+func advect(delta:Vector2)->void:
+	if not active or delta==Vector2.ZERO:return
+	cell_drift=(cell_drift+delta).posmod(DX)
+	anchor+=delta
+	last_pos+=delta
+
 func simulate(t:float,p:Vector2,fwd:Vector2,speed:float,impact:float,turn:float,quality:int):
 	if not prepared or quality==0:
 		if active:material.set_shader_parameter("wake_on",false)
@@ -98,6 +107,7 @@ func simulate(t:float,p:Vector2,fwd:Vector2,speed:float,impact:float,turn:float,
 		last_time=t-TIMESTEP
 		last_pos=p
 		last_forward=fwd
+		cell_drift=Vector2.ZERO
 		anchor=(p/DX).round()*DX
 		stage=0.
 	var count:=clampi(floori((t-last_time)/TIMESTEP+.000001),0,20)
@@ -109,8 +119,8 @@ func simulate(t:float,p:Vector2,fwd:Vector2,speed:float,impact:float,turn:float,
 		var f:=float(i+1)/count
 		var position:=last_pos.lerp(p,f)
 		var direction:=last_forward.lerp(fwd,f).normalized()
-		var next:=(position/DX).round()*DX
-		var move:=(next-anchor)/DX
+		var next:=((position-cell_drift)/DX).round()*DX+cell_drift
+		var move:=((next-anchor)/DX).round()
 		var offset:=position-next
 		last_time+=freq
 		var pc:=PackedFloat32Array([move.x,move.y,offset.x,offset.y,

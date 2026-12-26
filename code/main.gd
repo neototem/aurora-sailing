@@ -10,6 +10,7 @@ var reflection_settle_frames := 0
 var hud_elapsed := 0.0
 var authored_sun_angle := 0.0
 var nav = preload("res://code/navigation.gd").new()
+var sun_clock = preload("res://code/passage/daylight.gd").new()
 var water = preload("res://code/ocean.gd").new()
 var marine = preload("res://code/marine_life.gd").new()
 var flora = preload("res://code/marine_flora.gd").new()
@@ -48,6 +49,8 @@ func _ready() -> void:
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED)
 		read_settings()
 		if "--economy" in OS.get_cmdline_user_args(): quality=0
+	if not testing or "--live" in OS.get_cmdline_user_args():
+		start_live()
 	ship.name="Aurora"
 	sky.name="Atmosphere"
 	camera.name="View"
@@ -81,6 +84,13 @@ func _ready() -> void:
 	draw_world(0.)
 	instruments()
 	get_viewport().size_changed.connect(_on_viewport_size_changed, CONNECT_DEFERRED)
+
+func start_live()->void:
+	nav.climate.currents=true
+	nav.climate.set_automatic(true)
+	sun_clock.set_clock(true)
+	sun_clock.advance(0.)
+	light_mode=sun_clock.current_mode
 
 func _on_viewport_size_changed() -> void:
 	if paused:
@@ -133,7 +143,19 @@ func action(cmd:String) -> void:
 			if not paused: nav.set_manual_sheet(not nav.manual_sheet)
 		"horizon":
 			if camera.view!=0: camera.level_horizon=not camera.level_horizon
-		"light": light_mode=(light_mode+1)%4
+		"light":
+			light_mode=(light_mode+1)%4
+			sun_clock.set_fixed(light_mode)
+		"clock":
+			if sun_clock.running:
+				sun_clock.set_fixed(light_mode)
+			else:
+				sun_clock.set_clock(true)
+				sun_clock.advance(0.)
+		"weather3": nav.climate.set_automatic(true)
+		"weather4":
+			nav.select_weather(0)
+			nav.climate.set_fog()
 		"weather0","weather1","weather2": nav.select_weather(cmd.right(1).to_int())
 		"mute":
 			muted=not muted
@@ -167,6 +189,7 @@ func _input(event:InputEvent) -> void:
 			match k:
 				KEY_C: action("camera")
 				KEY_T: action("light")
+				KEY_Y: action("clock")
 				KEY_R: action("reset")
 				KEY_M: action("mute")
 				KEY_Q: action("quality")
@@ -176,6 +199,8 @@ func _input(event:InputEvent) -> void:
 				KEY_1,KEY_KP_1: action("weather0")
 				KEY_2,KEY_KP_2: action("weather1")
 				KEY_3,KEY_KP_3: action("weather2")
+				KEY_4,KEY_KP_4: action("weather3")
+				KEY_5,KEY_KP_5: action("weather4")
 	elif not paused and (event is InputEventMouse or event is InputEventMagnifyGesture):
 		camera.mouse(event)
 
@@ -183,6 +208,12 @@ func drive(dt:float,turn:float,hoist:float,ease:float = 0.) -> void:
 	step_timer+=dt
 	while step_timer>=FIXED-.00000001:
 		nav.advance(FIXED,turn,hoist,ease)
+		sun_clock.advance(FIXED)
+		if sun_clock.running:light_mode=sun_clock.current_mode
+		if nav.climate.currents:
+			var current_step:Vector2=nav.climate.current*FIXED
+			water.advect(current_step)
+			wake.advect(current_step)
 		if maxf(absf(nav.pos.x),absf(nav.pos.y))>768.:
 			recenter()
 		water.advance(nav.time,nav.sea)
@@ -191,22 +222,21 @@ func drive(dt:float,turn:float,hoist:float,ease:float = 0.) -> void:
 	draw_world(dt)
 
 func draw_world(dt:float) -> void:
-	sky.setup(light_mode,nav.storm,water.mat)
-	# Thunder and light share the same paused simulation context.
-	sky.storm_light(nav.time,nav.storm,sound.flash,sound.flash_azimuth)
+	sun_clock.apply(sky,water.mat,light_mode,nav,sound.flash,sound.flash_azimuth)
 	ship.transform=nav.pose()
 	hardware.update_hardware(dt,nav.heading,nav.rudder,nav.storm)
 	ship.update_ship(nav.time,nav.canvas,nav.lateral,nav.boom,nav.flag,nav.rudder,nav.storm)
-	lamps.update_lamps(nav.time,float(light_mode==3),nav.storm)
-	if dark!=(light_mode==3):
-		dark=light_mode==3
-		ship.finishes[2].set_shader_parameter("lanterns",float(dark))
-		ship.finishes[7].set_shader_parameter("lanterns",float(dark))
+	var fuel:float=sun_clock.night
+	lamps.update_lamps(nav.time,fuel,nav.storm)
+	if dark!=(fuel>.5):
+		dark=fuel>.5
 		spray.set_night(dark)
-	if dark:
-		for lamp in ship.lanterns: lamp.light_energy*=2.58
+	ship.finishes[2].set_shader_parameter("lanterns",fuel)
+	ship.finishes[7].set_shader_parameter("lanterns",fuel)
+	if fuel>.001:
+		for lamp in ship.lanterns: lamp.light_energy*=1.+fuel*1.58
 		water.lamp_positions(ship.transform)
-	waterline.update(ship,water,nav,[.816,1.,.683,.0][light_mode]*(1.-nav.storm),quality)
+	waterline.update(ship,water,nav,sun_clock.sun_fraction*(1.-nav.storm)*(1.-.82*nav.climate.fog),quality)
 	camera.place(dt,ship,nav,water.surface)
 	wake.simulate(nav.time,nav.pos,nav.fwd,nav.speed,nav.impact,nav.yaw_rate,quality)
 	water.update_view(camera,nav.pos,nav.fwd,nav.speed)
@@ -215,8 +245,8 @@ func draw_world(dt:float) -> void:
 	seabirds.step(nav,water,camera,quality,dark)
 	dolphins.step(nav,water,camera,quality)
 	spindrift.update_spindrift(dt,nav.time,nav.sea,nav.storm,nav.air_velocity(),camera,quality)
-	lens.update_lens(dt,nav.time,nav.storm,nav.air_velocity(),camera,nav.impact,quality)
-	spray.update_spray(dt,nav.time,ship,nav.speed,nav.storm,nav.air_velocity(),camera,water.surface)
+	lens.update_lens(dt,nav.time,nav.climate.rain,nav.air_velocity(),camera,nav.impact,quality)
+	spray.update_spray(dt,nav.time,ship,nav.speed,nav.climate.rain,nav.air_velocity(),camera,water.surface)
 	_refresh_reflection_activity()
 
 func instruments() -> void:
@@ -237,7 +267,7 @@ func _process(dt:float) -> void:
 		if reflection_settle_frames == 0:
 			_sync_reflection_activity()
 	if sound!=null:
-		sound.update_sound(dt,nav.time,nav.speed,nav.wind,nav.storm,nav.canvas,nav.attitude.z,nav.impact,camera.view!=0,muted,paused)
+		sound.update_sound(dt,nav.time,nav.speed,nav.wind,nav.climate.rain,nav.canvas,nav.attitude.z,nav.impact,camera.view!=0,muted,paused)
 	# Helm digits need not rebuild every render frame. Discrete controls still
 	# refresh immediately via action(), including while paused.
 	if not paused and not hidden:

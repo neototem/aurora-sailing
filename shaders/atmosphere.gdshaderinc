@@ -2,7 +2,17 @@
 // Keep the solar disc out of this function: water already integrates its own
 // specular sun lobe. The HDR panorama supplies the clouds and wide-angle glow.
 uniform sampler2D panorama : filter_linear_mipmap, repeat_enable;
+uniform sampler2D day_panorama : filter_linear_mipmap, repeat_enable;
 uniform vec3 to_sun;
+uniform bool moving_day = false;
+uniform vec4 solar_path = vec4(0.,1.,0.,0.);
+uniform vec3 lunar_direction = vec3(0.,1.,0.);
+uniform vec4 day_interpolation = vec4(0.);
+uniform float light_visibility = 1.;
+uniform float sea_fog = 0.;
+uniform vec3 fog_color = vec3(.413,.494,.557);
+uniform vec2 bank_direction = vec2(-.766,-.6428);
+
 uniform float rotation_y;
 uniform vec3 sun_color;
 uniform float power_sky = 0.71;
@@ -35,7 +45,7 @@ float night_clouds(vec3 d,float lod){
 }
 vec3 moonlit_air(vec3 d,float lod){
  float h=max(0.,d.y);
- float r=length(to_sun-d);
+ float r=length((moving_day?lunar_direction:to_sun)-d);
  float cloud=night_clouds(d,lod);
  vec3 layer=mix(vec3(.035,.062,.104),vec3(.0028,.008,.023),1.-exp(-h*6.2));
  float halo=.0048/(.0064+r*r)+.36*exp(-r*4.);
@@ -47,7 +57,7 @@ vec3 moonlit_air(vec3 d,float lod){
 // One front arrives at the horizon before enveloping the zenith.
 float front_coverage(vec3 d) {
 	float s = clamp(storm, 0.0, 1.0);
-	float front = dot(d.xz, vec2(-0.7660, -0.6428));
+	float front = dot(d.xz, bank_direction);
 	float onset = 0.80 * (1.0 - max(d.y, 0.0)) * front - 0.12 * d.y;
 	return smoothstep(0.0, 1.0, s + s * (1.0 - s) * onset);
 }
@@ -63,17 +73,33 @@ vec3 blend_bank(vec3 clear_air, vec3 bank, vec3 d, vec3 storm_air) {
 // Main's advected panorama and seamless cycle are shared by sky and water.
 // The drift dies off near the sun so the bright HDR core remains registered
 // to the directional light. Mip-filter the very shallow horizon sample.
+// Register each HDR survey on its own photographed solar elevation.
+// Preserve the horizon when the sun climbs: translating the entire sky
+// vertically would smear a single row of cloud across the lower hemisphere.
+float aligned_altitude(float elev, float bias) {
+ if(!moving_day) return max(.028,elev-bias);
+ float target=max(.025,asin(clamp(solar_path.y,-.99998,.99998)));
+ float source=target-bias;
+ float line=elev<target ? source*elev/target :
+       source+(elev-target)*(1.570796-source)/(1.570796-target);
+ return max(.028,line);
+}
 vec3 moving_sky(vec3 d, float lod, float offset) {
 	vec3 ray=normalize(d+vec3(.257,0.,.966)*max(d.y,0.)*offset);
 	float az=atan(ray.x,.000001-ray.z);
 	float elev=asin(clamp(ray.y,-.99998,.99998));
-	float v=max(.028,elev-elevation_bias);
+	float v=aligned_altitude(elev,elevation_bias);
 	vec2 uv=vec2(.5+(az+rotation_y)*.159155,.5-v*.31831);
-	return textureLod(panorama,uv,lod+(1.-smoothstep(.009,.057,elev))*1.8).rgb;
+	float blur=lod+(1.-smoothstep(.009,.057,elev))*1.8;
+ vec3 c=textureLod(panorama,uv,blur).rgb;
+ if(day_interpolation.x>0.){
+  vec2 uv2=vec2(.5+(az+day_interpolation.y)*.159155,.5-aligned_altitude(elev,day_interpolation.w)*.31831);
+  c=mix(c,textureLod(day_panorama,uv2,blur).rgb*day_interpolation.z,day_interpolation.x);
+ }
+ return c;
 }
 
-vec3 radiance(vec3 d, float lod) {
-	if (night > .5) {
+vec3 night_air(vec3 d, float lod) {
 		// Moonlit cloud absorption uses the same directional squall geometry.
 		// The dark sky remains dark in overcast; flashes still scatter visibly.
 		if (storm <= .0001) { return moonlit_air(d,lod); }
@@ -81,7 +107,8 @@ vec3 radiance(vec3 d, float lod) {
 		vec3 dark_bank = bank*vec3(.673,.849,1.04)*(.126+.79*squall_flash);
 		if (storm >= 1.0) { return dark_bank; }
 		return blend_bank(moonlit_air(d,lod),bank,d,dark_bank);
-	}
+}
+vec3 daylight_air(vec3 d, float lod) {
 	// The uniform endpoint needs neither the clear panorama nor a transition.
 	if (storm >= 1.0) {
 		return squall_radiance(d, lod);
@@ -123,4 +150,20 @@ vec3 radiance(vec3 d, float lod) {
 		return blend_bank(clear_sky,bank,d,bank);
 	}
 	return clear_sky;
+}
+
+// The same smooth twilight transition is used in the sky, the reflection
+// probe and the sea. Only the direct disc is drawn by the background pass.
+vec3 radiance(vec3 d,float lod){
+ vec3 air=vec3(0.);
+ if(night<1.){
+  air=daylight_air(d,lod);
+  if(moving_day){
+   float low=exp(-max(0.,d.y)*3.6);
+   vec3 dusk=mix(vec3(.124,.196,.369),vec3(.794,.327,.207),low);
+   air*=mix(vec3(1.),dusk,solar_path.w);
+  }
+ }
+ if(night>0.) air=mix(air,night_air(d,lod),night);
+ return mix(air,fog_color,sea_fog*(1.-smoothstep(.04,.78,d.y)));
 }
