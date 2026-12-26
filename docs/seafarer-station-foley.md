@@ -1,0 +1,7 @@
+# Sound at the pump and bow lines
+
+Leave the helm with E. Walk to the bilge pump and engage it with E or B+A. A dry stroke still turns the wooden brake over its centre; only a rising plunger that actually discharges water adds a short spout sound. At the port bow, slowing enough to tend a damaged hull allows the same interaction to draw the fothering lines. The rasp follows progress over the rail. A belayed mat is silent. A loaded mat sliding free makes a different sound.
+
+Four short mono 24 kHz PCM effects (~40 KiB total) are generated offline from damped noise, runoff impulses and a short wooden knock. No recording, music, network, or continuous runtime synthesizer. Reproduce them with `python3 tools/foley/station_contacts.py --check`. At most one spatial voice per type, allocated on first actual contact. Voices sit at the pump bearing, spout and rail work point in ship space, under the existing scene soundscape on its private limited bus. Hiding the HUD does not silence the ship. Mute/pause stop active events and discard skipped motion; repeated redraws, origin rebases and practice reset do not send a burst.
+
+Acceptance: `godot --headless --audio-driver Dummy --path . --script res://tools/qa/seafarer_station_foley.gd -- --qa`. This walks from the wheel to both stations, operates the controls, and measures post-limiter mixed PCM with only the test's ambient stems muted. Retained water, a damaged seam, and the final loaded mat are explicit fixtures. This tests engine playback, not a hardware speaker, headphone mix or device FPS.
