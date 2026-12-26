@@ -148,6 +148,7 @@ func quality(level:int):
  quality_level=level
  plane.mesh=grid([196,286,420][level])
  mat.set_shader_parameter("use_mirror",level>0)
+ mat.set_shader_parameter("spectral_glitter",level==2)
  mirror.render_target_update_mode=SubViewport.UPDATE_ALWAYS if level>0 else SubViewport.UPDATE_DISABLED
 
 # Linear space/time interpolation of the exact same samples as the vertex shader.

@@ -3,10 +3,19 @@ extends Camera3D
 ## Do not tween the eye between stations: that path cuts through the hull.
 # Match the revised watertight bow and turned helm geometry.
 const BOW_EYE := Vector3(0.592, 4.041, -8.414)
-const HELM_EYE := Vector3(0.293, 4.345, 9.68)
+# The fitted wheel is centred at (0,3.41328,8.115). The old eye was
+# 1.565m behind its plane; stand within actual arm's reach of the rim.
+const HELM_EYE := Vector3(0.23, 4.215, 8.70)
 const CRANE_BEARING := 0.913
 const HORIZON := Vector3.UP
 
+const Walker=preload("res://code/deck_walker.gd")
+var walker=Walker.new()
+var walking:=false
+var free_look:=false
+var helm_eye:=HELM_EYE
+var helm_deck_stance:=false
+var eye_bias:=0.
 var view := 0
 var yaw := 0.0
 var pitch := 0.0
@@ -31,8 +40,38 @@ func _ready() -> void:
 	keep_aspect = Camera3D.KEEP_HEIGHT
 	current = true
 
+func set_walk_capture(enable:bool)->void:
+	free_look=enable and walking
+	if DisplayServer.get_name()!="headless":
+		if free_look: Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
+		elif Input.mouse_mode==Input.MOUSE_MODE_CAPTURED: Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
+	if not free_look: walker.stop()
+
+func _notification(what:int)->void:
+	if what==NOTIFICATION_APPLICATION_FOCUS_OUT and walking: set_walk_capture(false)
+
+func helm_reach()->bool:
+	var p:Vector2=walker.feet
+	return walking and absf(p.x)<.74 and p.y>=8.41 and p.y<=8.94
+
+func deck_interact()->void:
+	if walking:
+		if not helm_reach():return
+		# Take the wheel from where the player actually stands, without jumping
+		# back to a magic camera marker. Re-selecting station C restores defaults.
+		helm_eye=Vector3(walker.feet.x,Walker.floor_height(walker.feet)+walker.eye_height,walker.feet.y)
+		helm_deck_stance=true; view=2; walking=false;set_walk_capture(false)
+		return
+	if view==0:choose(2)
+	var eye:=BOW_EYE if view==1 else helm_eye
+	if not walker.board(eye):return
+	walking=true;dragging=false;set_walk_capture(true)
+
 func choose(mode: int) -> void:
+	if walking: walking=false;set_walk_capture(false)
+	helm_eye=HELM_EYE;helm_deck_stance=false
 	view = clampi(mode, 0, 2)
+	eye_bias=.165 if view==1 else .233
 	orbit = 0.0
 	tilt = 0.0
 	zoom = 1.0
@@ -46,6 +85,8 @@ func mouse(e: InputEvent) -> void:
 			dolly(-log(e.factor)/0.109)
 	elif e is InputEventMouseButton:
 		if e.button_index == MOUSE_BUTTON_LEFT or e.button_index == MOUSE_BUTTON_RIGHT:
+			if walking and e.pressed and not free_look:
+				set_walk_capture(true)
 			dragging = e.pressed
 		if e.pressed and e.button_index == MOUSE_BUTTON_MIDDLE and view != 0:
 			level_horizon = not level_horizon
@@ -53,10 +94,11 @@ func mouse(e: InputEvent) -> void:
 			dolly(-e.factor)
 		elif e.pressed and e.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			dolly(e.factor)
-	elif dragging and e is InputEventMouseMotion:
+	elif (dragging or (walking and free_look)) and e is InputEventMouseMotion:
 		var sensitivity := minf(zoom, 1.0)
-		orbit = wrapf(orbit + e.relative.x * (-0.0041 if view == 0 else 0.00281) * sensitivity, -PI, PI)
-		tilt = clampf(tilt + e.relative.y * (0.0034 if view == 0 else -0.0029) * sensitivity,
+		var delta:Vector2=e.screen_relative if walking and e.screen_relative!=Vector2.ZERO else e.relative
+		orbit = wrapf(orbit + delta.x * (-0.0041 if view == 0 else 0.00281) * sensitivity, -PI, PI)
+		tilt = clampf(tilt + delta.y * (0.0034 if view == 0 else -0.0029) * sensitivity,
 				-0.335 if view == 0 else -1.14, 1.354)
 
 func dolly(step: float) -> void:
@@ -79,7 +121,7 @@ func place(dt: float, ship: Node3D, nav, water: Callable) -> void:
 	if view == 0:
 		_crane(dt, ship, nav, water)
 	else:
-		_deck(ship, nav)
+		_deck(ship, nav, dt)
 	snap = false
 
 func _crane(dt: float, ship: Node3D, nav, water: Callable) -> void:
@@ -107,20 +149,26 @@ func _crane(dt: float, ship: Node3D, nav, water: Callable) -> void:
 	eye.y += _clearance
 	look_at_from_position(eye, center, HORIZON)
 
-func _deck(ship: Node3D, nav) -> void:
+func _deck(ship: Node3D, nav, dt:float) -> void:
 	near = 0.054
 	# Wheel zooms the lens rather than translating the eye through deck fittings.
 	# Linear focal length ratios correspond to tan(FOV/2), not degrees.
 	var base_fov := 66.0 if view == 1 else 66.3
 	fov = rad_to_deg(2.0 * atan(tan(deg_to_rad(base_fov) * 0.5) * distance_scale))
-	var eye := ship.to_global(BOW_EYE if view == 1 else HELM_EYE)
+	var local:=BOW_EYE if view==1 else helm_eye
+	if walking:
+		walker.move(dt,yaw)
+		local=walker.local_eye(ship,dt)
+		eye_bias=lerpf(eye_bias,0.,1.-exp(-3.8*dt))
+	elif not helm_deck_stance: eye_bias=.165 if view==1 else .233
+	var eye := ship.to_global(local)
 	# The feet follow the real deck rigidly, but a sailor stabilizes their gaze
 	# against high-frequency pitch and heel. Do not invent independent head bob.
 	# At the wheel, the resting gaze looks a little into the turn.
 	# Suppress that lead when looking along a rail or using the spyglass.
 	var lead := _course_lead * (1.-smoothstep(.10,.72,absf(yaw))) * minf(distance_scale,1.)
-	var course := Basis(HORIZON, -float(nav.heading) - (lead if view == 2 else 0.))
+	var course := Basis(HORIZON, -float(nav.heading) - (lead if view == 2 and not walking and not helm_deck_stance else 0.))
 	var vessel := course * Basis(Vector3.RIGHT, _pitch_sea * 0.64 * _hull_follow) * Basis(Vector3.BACK, roll * 0.36 * _hull_follow)
-	var neck := Basis(HORIZON, -yaw) * Basis(Vector3.RIGHT, pitch - (0.165 if view == 1 else 0.233))
+	var neck := Basis(HORIZON, -yaw) * Basis(Vector3.RIGHT, pitch - eye_bias)
 	var pose := (vessel * neck).orthonormalized()
 	global_transform = Transform3D(pose, eye)

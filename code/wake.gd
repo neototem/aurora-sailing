@@ -15,6 +15,9 @@ var bindings:Array[RID]=[RID(),RID()]
 var views:Array[Texture2DRD]=[]
 var active := false
 var prepared := false
+# Written on the game thread before queueing the one render-thread attempt.
+# A failed allocation or --analytic-wake may not retry every frame.
+var allocation_requested := false
 var cursor := 0
 var anchor := Vector2.ZERO
 var last_pos := Vector2.ZERO
@@ -29,8 +32,8 @@ func configure(m:ShaderMaterial):
 	# Keep the full graphics profile while troubleshooting only compute.
 	if OS.get_cmdline_user_args().has("--analytic-wake"):return
 	rd=RenderingServer.get_rendering_device()
-	if rd==null:return
-	RenderingServer.call_on_render_thread(_allocate)
+	# The real initial profile is known at the first simulate() call. Economy
+	# never needs the two RGBA16F fields or their storage/compute pipeline.
 
 func _allocate():
 	# Publish the two fields only as a complete pair. Partial allocations
@@ -83,6 +86,9 @@ func _try_allocate() -> bool:
 	return true
 
 func simulate(t:float,p:Vector2,fwd:Vector2,speed:float,impact:float,turn:float,quality:int):
+	if quality>0 and rd!=null and not allocation_requested:
+		allocation_requested=true
+		RenderingServer.call_on_render_thread(_allocate)
 	if not prepared or quality==0:
 		if active:material.set_shader_parameter("wake_on",false)
 		active=false
@@ -148,7 +154,7 @@ func _dispatch(index:int,constants:Array[PackedByteArray]):
 	rd.compute_list_end()
 
 func _exit_tree():
-	if rd==null:return
+	if rd==null or not allocation_requested:return
 	if is_instance_valid(material):
 		material.set_shader_parameter("wake_field",null)
 	for texture in views:
