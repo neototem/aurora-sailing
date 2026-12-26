@@ -11,6 +11,7 @@ const HORIZON := Vector3.UP
 
 const Walker=preload("res://code/deck_walker.gd")
 var walker=Walker.new()
+var sailor=preload("res://code/embodiment_sailor.gd").new()
 var walking:=false
 var free_look:=false
 var helm_eye:=HELM_EYE
@@ -153,6 +154,7 @@ func deck_interact()->void:
 	walking=true;dragging=false;set_walk_capture(true)
 
 func choose(mode: int) -> void:
+	sailor.conceal()
 	_let_go_pump()
 	if walking: walking=false;set_walk_capture(false)
 	helm_eye=HELM_EYE;helm_deck_stance=false
@@ -266,3 +268,4 @@ func _deck(ship: Node3D, nav, dt:float) -> void:
 	var neck := Basis(HORIZON, -yaw) * Basis(Vector3.RIGHT, pitch - eye_bias)
 	var pose := (vessel * neck).orthonormalized()
 	global_transform = Transform3D(pose, eye)
+	sailor.pose(self,ship,walker,local,yaw,dt,walking,3 if walking else view)
