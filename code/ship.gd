@@ -446,8 +446,10 @@ func apply_damage(state) -> void:
     var hauled=state.get("mat_progress")
     if hauled!=null:
         _haul_apron(float(hauled))
-        if station_foley!=null or float(hauled)>0. or state.get("pump_active")==true or state.get("mat_working")==true:
-            var host:=get_parent()
+        var host:=get_parent()
+        var deck_eye=host.get("camera") if host!=null else null
+        var in_sheet_hands:bool=is_instance_valid(deck_eye) and "sheet_station" in deck_eye and deck_eye.sheet_station.gripping
+        if station_foley!=null or float(hauled)>0. or state.get("pump_active")==true or state.get("mat_working")==true or in_sheet_hands:
             # A geometry study, editor preview, or detached rig can present
             # sample damage; only the live scene's physical state makes noise.
             if host!=null and "damage_model" in host and host.damage_model==state:
