@@ -30,13 +30,13 @@ for (const group of Resource.IconGroupEntry.fromEntries(resources.entries)) {
     group.id,group.lang,icon.icons.map(x=>x.data))
 }
 for (const version of Resource.VersionInfo.fromEntries(resources.entries)) {
-  version.setFileVersion(2,0,0,0,1033)
-  version.setProductVersion(2,0,0,0,1033)
+  version.setFileVersion(2,1,0,0,1033)
+  version.setProductVersion(2,1,0,0,1033)
   for (const locale of version.getAllLanguagesForStringValues()) {
     version.setStringValues(locale, {
       FileDescription:'Aurora · Відкрите море', OriginalFilename:'Aurora.exe',
       ProductName:'Aurora · Відкрите море', InternalName:'Aurora',
-      CompanyName:'Aurora', ProductVersion:'2.0.0', FileVersion:'2.0.0'
+      CompanyName:'Aurora', ProductVersion:'2.1.0', FileVersion:'2.1.0'
     })
   }
   version.outputToResourceEntries(resources.entries)

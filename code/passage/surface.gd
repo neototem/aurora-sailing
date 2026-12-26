@@ -17,6 +17,9 @@ var tier:=2
 var material:ShaderMaterial
 var rings:Array[Vector4]=[]
 var row:=PackedVector4Array()
+# XZ travel at full momentum transfer, entrainment depth and void fraction.
+var packets:Array[Vector4]=[]
+var cells:=PackedVector4Array()
 var voices:Array[AudioStreamPlayer3D]=[]
 var sound_queue:Array[Dictionary]=[]
 var _time:=0.
@@ -32,6 +35,7 @@ func setup(sea:ShaderMaterial,bus:StringName)->void:
 	var quad:=QuadMesh.new()
 	quad.size=Vector2(2.,2.)
 	row.resize(LIMIT)
+	cells.resize(LIMIT)
 	var rand:=RandomNumberGenerator.new()
 	rand.seed=817623
 	for i in POOL:
@@ -76,9 +80,17 @@ func cue(point:Vector3,velocity:Vector3,size:float,kind:String)->void:
 	var bird:=kind=="bird"
 	var energy:=clampf(size*.48,.22,3.24)
 	if not bird:
-		if rings.size()>=LIMIT:rings.pop_front()
+		if rings.size()>=LIMIT:
+			rings.pop_front()
+			packets.pop_front()
 		if spout:energy=.42
 		rings.append(Vector4(point.x,point.z,.001,energy))
+		# An entering body drives air down and forward. An exit tears the
+		# surface skin, leaving a smaller, shallower pocket behind it.
+		var fraction:=.86 if velocity.y<0. else .39
+		var surge:=Vector2(velocity.x,velocity.z).limit_length(9.)*fraction*.296
+		var penetration:=clampf(absf(velocity.y)*.182*sqrt(size)*fraction,.12,2.85)
+		packets.append(Vector4(surge.x,surge.y,penetration,.065 if spout else fraction))
 	if not bird and not spout:
 		var pulse:=clampf(size*(.16+.045*absf(velocity.y)),.14,1.9)
 		pressure_pulse.emit(Vector2(point.x,point.z),clampf(size*.51,.39,3.2),pulse*(-.68 if velocity.y>.0 else 1.))
@@ -160,18 +172,29 @@ func step(dt:float,nav,camera:Camera3D,night:float,quality:int)->void:
 		v.z+=dt/(1.72+1.66*v.w)
 		if v.z>=1.:
 			rings.remove_at(i)
+			packets.remove_at(i)
 			continue
 		v.x+=flow.x
 		v.y+=flow.y
 		rings[i]=v
-		var size:=Vector2.ONE*(4.4*v.w)
+		var size:=Vector2.ONE*(4.4*v.w+2.7)
 		lower=lower.min(Vector2(v.x,v.y)-size)
 		upper=upper.max(Vector2(v.x,v.y)+size)
 	if rings.size()!=_last_rings:
 		_last_rings=rings.size()
 		material.set_shader_parameter("impact_count",_last_rings)
 	if rings.size():
-		for i in rings.size():row[i]=rings[i]
+		for i in rings.size():
+			row[i]=rings[i]
+			var p:=packets[i]
+			var age:=rings[i].z*(1.72+1.66*rings[i].w)
+			# Drag stops the penetrating jet; millimetre-scale bubbles
+			# detach and rise. Deep pockets remain after the crest dies.
+			var spread:=1.-exp(-3.56*age)
+			var depth:=maxf(.023,p.z*(1.-exp(-5.46*age))-.215*maxf(.0,age-.245))
+			var gas:=p.w*(1.-smoothstep(.36,1.,rings[i].z))*smoothstep(.0,.118,age)
+			cells[i]=Vector4(p.x*spread,p.y*spread,depth,gas)
+		material.set_shader_parameter("gas_packets",cells)
 		material.set_shader_parameter("impact_rings",row)
 		var mid:=(lower+upper)*.5
 		var half:=(upper-lower)*.5

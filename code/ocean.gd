@@ -78,6 +78,9 @@ func _ready():
  var detail=Image.create_from_data(768,768,false,Image.FORMAT_RGBA8,FileAccess.get_file_as_bytes("res://art/froth.bin"))
  detail.generate_mipmaps()
  mat.set_shader_parameter("detail",ImageTexture.create_from_image(detail))
+ var bubbles=Image.create_from_data(768,768,false,Image.FORMAT_RGBA8,FileAccess.get_file_as_bytes("res://art/air_response.bin"))
+ bubbles.generate_mipmaps()
+ mat.set_shader_parameter("air_response",ImageTexture.create_from_image(bubbles))
  plane.name="Ocean"
  plane.layers=2
  plane.material_override=mat

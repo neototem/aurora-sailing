@@ -16,6 +16,7 @@ ASSETS = {
     "art/ocean1.bin": 160 * 160 * 102 * 4 * 2,
     "art/ocean2.bin": 128 * 128 * 76 * 4 * 2,
     "art/froth.bin": 768 * 768 * 4,
+    "art/air_response.bin": 768 * 768 * 4,
 }
 AUDIO = "swell wake gust rain chop shrouds blocks spray breaking canvas snap planks timber groan thunder".split()
 ERR = re.compile(r"(?im)^\s*(?:(?:SCRIPT|SHADER|USER) ERROR:|ERROR:|Parse Error:|WARNING:\s*Sound file missing:)")
@@ -41,15 +42,16 @@ def check_source(root):
              "code/main.gd", "art/audio/CREDITS.txt", "notices/Godot-license.txt",
              "notices/Godot-third-party.txt", "notices/NotoSans-OFL.txt", "notices/PolyHaven.txt"}
     for p in [root / "project.godot", root / "main.tscn",
-              *sorted((root / "code").glob("*.gd")), *sorted((root / "shaders").glob("*.gdshader*"))]:
+              *sorted((root / "code").rglob("*.gd")), *sorted((root / "shaders").rglob("*.gdshader*"))]:
         if not p.is_file():
             fail(f"Missing entry point or source: {p}")
         if p.suffix == ".uid":
             continue
         for ref in REF.findall(p.read_text(encoding="utf-8")):
-            if "%" not in ref:
+            if "%" not in ref and not ref.endswith("/"):
                 files.add(ref)
     files.update(f"art/audio/{key}.ogg" for key in AUDIO)
+    files.update(f"art/audio/station_foley/{key}.wav" for key in ["brake", "haul", "slip", "spout"])
     for name in sorted(files | ASSETS.keys()):
         f = asset(root, name)
         if name in ASSETS and f.stat().st_size != ASSETS[name]:

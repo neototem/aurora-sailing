@@ -219,7 +219,8 @@ void fragment(){
  // Preserve normals on the rare, very steep crest.
  float slope_scale=1.303-clamp(breaking,-.185,.319)*1.26;
  slopes+=(wave_slope+wash.xy)*slope_scale;
- vec3 fauna_fx=ripple_field(wpos.xz,texA.w,texB.b);
+ vec3 sub_ray=refract(-eye,normalize(vec3(-slopes.x,slope_scale,-slopes.y)),1./1.339);
+ vec4 fauna_fx=ripple_field(wpos.xz,texA.w,texB.b,sub_ray.xz/max(.32,-sub_ray.y));
  slopes+=fauna_fx.xy;
  vec3 N=normalize(vec3(-slopes.x,slope_scale,-slopes.y));
  float flatten=.88*smoothstep(145.,1800.,dist);
@@ -280,6 +281,17 @@ void fragment(){
  env*=vec3(.647,.798,.935)*mix(.684,1.,abs(R.y));
  ocean=marine_transmission_conditions(ocean,wpos,N,eye,storm,offshore_parcel.x,night);
  ocean=fauna_transmission(ocean,wpos,N,eye,offshore_parcel.x,.6*texA.b+.4*texB.g);
+ // The airborne impact and the persistent gas field have different
+ // lifetimes. Apply this light below Fresnel, before specular and lace.
+ float gas=max(fauna_fx.w,wash.w*.57);
+ if(gas>.002){
+  float concentration=gas*mix(.54,1.14,texA.a)*(.75+.41*texB.b);
+  vec3 oxygen=mix(vec3(.13,.395,.388),vec3(.079,.248,.279),storm);
+  oxygen*=mix(vec3(1.),vec3(.057,.108,.15),night);
+  vec2 inclusions=wet_beads(world_detail,footprint,clock,N.xz,gas);
+  ocean=mix(ocean,oxygen,clamp(concentration*.648,0.,.76));
+  ocean=ocean*(1.-inclusions.y*.485)+oxygen*inclusions.x*1.49;
+ }
  vec3 color=mix(ocean,env,fresnel)+vec3(.004,.009,.015)*scatter;
  color*=(1.-occlusion)*(1.-.156*veil);
  // Sun glitter with a narrow core and broad lobe.

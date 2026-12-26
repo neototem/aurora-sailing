@@ -2,7 +2,7 @@ config_version=5
 [application]
 config/name="Aurora • Відкрите море"
 config/description="Aurora · Sailing simulator"
-config/version="2.0.0"
+config/version="2.1.0"
 config/features=PackedStringArray("4.7", "Forward Plus")
 config/icon="res://art/aurora.svg"
 run/main_scene="res://main.tscn"
