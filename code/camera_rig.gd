@@ -11,6 +11,7 @@ const HORIZON := Vector3.UP
 
 const Walker=preload("res://code/deck_walker.gd")
 var walker=Walker.new()
+var sheet_station=preload("res://code/working_sheet_station.gd").new()
 var mat_station=preload("res://code/damagecontrol_mat_station.gd").new()
 var sailor=preload("res://code/embodiment_sailor.gd").new()
 var walking:=false
@@ -63,6 +64,7 @@ func _let_go_pump()->void:
 	if is_instance_valid(_pump_label): _pump_label.hide()
 
 func _exit_tree()->void:
+	sheet_station.release()
 	mat_station.release()
 	_let_go_pump()
 
@@ -131,6 +133,7 @@ func set_walk_capture(enable:bool)->void:
 		if free_look: Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
 		elif Input.mouse_mode==Input.MOUSE_MODE_CAPTURED: Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
 	if not free_look:
+		sheet_station.release()
 		mat_station.release()
 		walker.stop()
 		_let_go_pump()
@@ -144,7 +147,7 @@ func helm_reach()->bool:
 
 func deck_interact()->void:
 	if walking:
-		if _toggle_pump() or mat_station.interact(self):return
+		if sheet_station.interact(self) or _toggle_pump() or mat_station.interact(self):return
 		if not helm_reach():return
 		# Take the wheel from where the player actually stands, without jumping
 		# back to a magic camera marker. Re-selecting station C restores defaults.
@@ -159,7 +162,11 @@ func deck_interact()->void:
 	if not snap: orbit=yaw;tilt=pitch
 	walking=true;dragging=false;set_walk_capture(true)
 
+func sheet_ease(controls)->float:
+	return sheet_station.ease(self,controls)
+
 func choose(mode: int) -> void:
+	sheet_station.release()
 	mat_station.release()
 	sailor.conceal()
 	_let_go_pump()
@@ -204,6 +211,7 @@ func _gain(rate: float, dt: float) -> float:
 
 func place(dt: float, ship: Node3D, nav, water: Callable) -> void:
 	_bind_pump(ship,nav)
+	sheet_station.bind_gear(ship,nav)
 	mat_station.bind_gear(ship,nav)
 	var aim := _gain(19.0, dt)
 	# Follow an explicit first-person look input on the next drawn frame.
@@ -223,6 +231,7 @@ func place(dt: float, ship: Node3D, nav, water: Callable) -> void:
 		_deck(ship, nav, dt)
 	_refresh_pump()
 	mat_station.refresh(self)
+	sheet_station.refresh(self)
 	snap = false
 
 func _crane(dt: float, ship: Node3D, nav, water: Callable) -> void:
