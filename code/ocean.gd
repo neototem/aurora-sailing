@@ -26,6 +26,13 @@ var offsets:Array[Vector2]=[Vector2.ZERO,Vector2.ZERO,Vector2.ZERO]
 # A modulo-10 km translation preserves each detail-texture frequency after
 # the 1 km local-origin shift. FFT volumes carry their own independent phases.
 var detail_origin:=Vector2.ZERO
+# Keep the voyage translation out of float32 Vector2 math. In particular,
+# repeatedly rounding the 7.872 m capillary offset accumulates drift.
+var domain_x := 0.0
+var domain_z := 0.0
+const SEA_RADIUS := 6371000.0
+const GRID_REACH := 80000.0
+const ORIGINAL_REACH := 2664.0
 const SHIFT_UNIFORMS=["shift_a","shift_b","shift_c"]
 var amp=Vector3.ONE
 var frame_index=Vector3.ZERO
@@ -72,7 +79,10 @@ func _ready():
  plane.layers=2
  plane.material_override=mat
  plane.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
- plane.custom_aabb=AABB(Vector3(-3200,-15,-3200),Vector3(6400,34,6400))
+ # Include shader-displaced crests as well as the two distant, curved corners.
+ var side:=GRID_REACH+16.
+ var bottom:=-GRID_REACH*GRID_REACH/SEA_RADIUS-16.
+ plane.custom_aabb=AABB(Vector3(-side,bottom,-side),Vector3(2.*side,32.-bottom,2.*side))
  add_child(plane)
  mirror.name="PlanarReflection"
  mirror.world_3d=get_viewport().world_3d
@@ -91,6 +101,20 @@ func _ready():
  track_uniform.resize(24)
  quality(2)
 
+# A fixed number of nodes, distributed over a moving local tangent plane.
+# The original inner lattice (including the flora inverse lookup) is exact;
+# only the far 16% per side is stretched, C² at the join. Units: metres.
+static func grid_station(u:float) -> float:
+ var base:=35.*u+135.*pow(u,3)+314.*pow(u,7)+2180.*pow(u,17)
+ var outer:=maxf(0.,(absf(u)-.84)/.16)
+ return base+signf(u)*(GRID_REACH-ORIGINAL_REACH)*pow(outer,3.5)
+
+# Tangent-plane sag of the sea; evaluated once when each LOD mesh is made.
+# Within the flora/ship operating area retain exactly the local FFT surface.
+# This is a visual horizon, not spherical navigation or atmospheric refraction.
+static func horizon_height(radius_sq:float) -> float:
+ return -radius_sq/(2.*SEA_RADIUS)*smoothstep(256.*256.,512.*512.,radius_sq)
+
 func grid(res:int):
  if grids.has(res): return grids[res]
  var positions=PackedVector3Array()
@@ -101,12 +125,12 @@ func grid(res:int):
  var table=PackedFloat32Array()
  for j in width:
   var u=2.*float(j)/res-1.
-  table.append(35.*u+135.*pow(u,3)+314.*pow(u,7)+2180.*pow(u,17))
+  table.append(grid_station(u))
  var idx=0
  for j in width:
   for i in width:
    var a=j*width+i
-   positions[a]=Vector3(table[i],0.,table[j])
+   positions[a]=Vector3(table[i],horizon_height(table[i]*table[i]+table[j]*table[j]),table[j])
    if i<res and j<res:
     indices[idx]=a;indices[idx+1]=a+1;indices[idx+2]=a+width
     indices[idx+3]=a+1;indices[idx+4]=a+1+width;indices[idx+5]=a+width
@@ -183,9 +207,22 @@ func advance(time:float,sea:float):
  mat.set_shader_parameter("phase",phase)
  mat.set_shader_parameter("intensity",amp)
 
+# A smooth offshore water-mass field in absolute metres. Crossed wavelengths
+# are 22–33 km; distinct from the short FFT tiles and 10 km foam wrapper.
+# Value + derivatives on CPU let the shader place a local colour gradient at
+# each vertex, without evaluating trigonometry or growing shader coordinates.
+static func water_mass(x:float,z:float) -> Vector3:
+ var a:=.000183*x+.000094*z
+ var b:=-.000081*x+.000271*z
+ var c:=.000119*x-.000147*z
+ var da:=.52*cos(a);var db:=.31*cos(b);var dc:=.17*cos(c)
+ return Vector3(.52*sin(a)+.31*sin(b)+.17*sin(c),
+    da*.000183-db*.000081+dc*.000119,da*.000094+db*.000271-dc*.000147)
+
 func update_view(cam:Camera3D,center:Vector2,forward:Vector2,speed:float):
  plane.position=Vector3(center.x,0.,center.y)
  mat.set_shader_parameter("origin",center)
+ mat.set_shader_parameter("offshore_optical_gradient",water_mass(domain_x+center.x,domain_z+center.y))
  mat.set_shader_parameter("heading",forward)
  mat.set_shader_parameter("boat_speed",speed)
  update_wake(center,forward,speed)
@@ -213,7 +250,9 @@ func update_view(cam:Camera3D,center:Vector2,forward:Vector2,speed:float):
  mat.set_shader_parameter("reflected_clip",projection)
 
 func translate_domain(shift:Vector2):
- detail_origin=(detail_origin+shift).posmod(10000.)
+ domain_x+=shift.x
+ domain_z+=shift.y
+ detail_origin=Vector2(fposmod(domain_x,10000.),fposmod(domain_z,10000.))
  mat.set_shader_parameter("detail_origin",detail_origin)
  for i in TRAINS.size():
   var v:Vector4=TRAINS[i]
@@ -221,7 +260,7 @@ func translate_domain(shift:Vector2):
   phase_shift[i]=fposmod(phase_shift[i]+advance_phase,TAU)
  swell_state(sea_clock,amp.x)
  for k in 3:
-  offsets[k]=(offsets[k]+shift).posmod(SIZE[k])
+  offsets[k]=Vector2(fposmod(domain_x,SIZE[k]),fposmod(domain_z,SIZE[k]))
   mat.set_shader_parameter(SHIFT_UNIFORMS[k],offsets[k])
  for i in track.size():
   var stamp=track[i]

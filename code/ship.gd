@@ -4,6 +4,15 @@ extends Node3D
 
 const SHIP = preload("res://art/ship.res")
 const SPARS = [preload("res://art/spars0.res"),preload("res://art/spars1.res")]
+const RUDDER = preload("res://art/expanse_rudder.glb")
+const RUDDER_STATION := 9.985
+const MAX_RUDDER_ANGLE := 32.0 * PI / 180.0
+# DoubleSheaveBlock is in metres and its pivot is the actual axle centre.
+const SHEAVE_TRACK := .030
+const SHEET_RADIUS := .009
+const SHEAVE_RADIUS := .062 # 53 mm groove root + 9 mm rope radius
+const UPPER_STROP := .288 # boom underside to axle, fixed length
+const LOWER_STROP := .264 # deck eye to axle
 const RUNNING_LINE = preload("res://shaders/rigging_detail.gdshader")
 const TIMBER = preload("res://shaders/ship_material.gdshader")
 const CANVAS = preload("res://shaders/ship_sail.gdshader")
@@ -60,6 +69,11 @@ class Mast:
     var lanyards: Array[MeshInstance3D]=[]
     var tackles: Array[MeshInstance3D]=[]
     var blocks: Array[MeshInstance3D]=[]
+    var strops: Array[MeshInstance3D]=[]
+    var bends: Array[MeshInstance3D]=[]
+    var sheet_tail: MeshInstance3D
+    var boom_eye: Vector3
+    var winch: Vector3
     var foot: Vector3
     var clew: Vector3
     var throat: Vector3
@@ -76,6 +90,7 @@ class Jib:
     var thimble: MeshInstance3D
     var rolled: MeshInstance3D
 
+var rudder_blade: Node3D
 var finishes: Array[ShaderMaterial]=[]
 var running: Array[ShaderMaterial]=[]
 var lanterns: Array[OmniLight3D]=[]
@@ -96,6 +111,13 @@ func _ready() -> void:
     name = "Aurora"
     _prepare_finishes()
     _baked(self,SHIP,"Hull and standing rigging")
+    # The hull loft includes the fixed sternpost. Only the blade, its straps
+    # and pintles turn; the two gudgeons stay on the post at full helm.
+    var rudder_gear := RUDDER.instantiate() as Node3D
+    rudder_gear.name = "Steering gear"
+    rudder_gear.position.z = RUDDER_STATION
+    add_child(rudder_gear)
+    rudder_blade = rudder_gear.get_node("RudderBlade")
     cloth_grid = _grid(72,64)
     loop_shape = TorusMesh.new()
     loop_shape.outer_radius = 1.
@@ -315,7 +337,14 @@ func _mast(idx:int) -> void:
     rig.throat=Vector3(0,v[2],.179)
     rig.peak=Vector3(0,v[3],w*.729)
     rig.head=Vector3(0,v[6],.049)
-    rig.pad=Vector3(0,2.653,9.37) if main else Vector3(0,2.36,-.728)
+    # Fore pad sits ON the coachroof (top y=2.428 m), not underneath it.
+    rig.pad=Vector3(0,2.694,9.37) if main else Vector3(0,2.486,-.728)
+    # The ring at 81% of the baked spar is below the sail-foot corner;
+    # follow the real boom, including topping lift during a tack.
+    rig.boom_eye=Vector3(0,y-.09+.81*float(v[4])-.122,.81*w+.064)
+    var rail:=_rail(8.53 if main else -.7,1. if main else -1.)
+    var winch_x:=rail.x-(.652 if main else -.652)
+    rig.winch=Vector3(winch_x,rail.y-.266+.086*(1.-winch_x*winch_x/9.)+.19,rail.z+.181)
     rig.bays=12 if main else 9
     _prepare_lacing(rig)
     rig.main=_sail(rig.mount,"Gaff sail",0,w*.131,float(rig.bays),.856+idx*1.977)
@@ -332,8 +361,36 @@ func _mast(idx:int) -> void:
         rig.stays.append(_line(self,1))
         rig.lanyards.append(_line(self,4))
         rig.tackles.append(_line(self))
+        rig.tackles[j].set_instance_shader_parameter("sag_ratio",.0008)
     for j in 2:
         rig.blocks.append(preload("res://art/kraken_sheet_block.gd").mount(self, j == 1))
+    for j in 2:
+        rig.strops.append(_line(self,4))
+    # Two moving upper bights, a return on the lower wheel, then the lower
+    # turning sheave which leads the working end to the actual deck winch.
+    for j in 4:
+        var lower:=j>=2
+        var detail:=rig.blocks[1 if lower else 0].get_child(0) as Node3D
+        var bend:=_line(detail,0,true)
+        bend.name="Reeved sheet"
+        bend.custom_aabb=AABB(Vector3(-.083,-.083,-.083),Vector3(.166,.166,.166))
+        bend.position.x=[-SHEAVE_TRACK,SHEAVE_TRACK,SHEAVE_TRACK,-SHEAVE_TRACK][j]
+        if lower: bend.rotation.z=PI
+        # Imported lower shell is inverted; express the wheel path in its local frame.
+        bend.transform=detail.transform.affine_inverse()*bend.transform
+        bend.set_instance_shader_parameter("bend_radians",PI)
+        rig.bends.append(bend)
+    rig.sheet_tail=_line(self,0,true)
+    var deck_eye:=_add_mesh(self,loop_shape,"Sheet padeye")
+    deck_eye.position=rig.pad
+    deck_eye.rotation.x=PI*.5
+    deck_eye.scale=Vector3(.051,.104,.061)
+    # Bronze padeye, bolted through the deck.
+    var eye_finish:=StandardMaterial3D.new()
+    eye_finish.albedo_color=Color("#846744")
+    eye_finish.metallic=.71
+    eye_finish.roughness=.44
+    deck_eye.material_override=eye_finish
     masts.append(rig)
 
 func _jib(idx:int) -> void:
@@ -415,7 +472,43 @@ func _runners(mast:Mast,index:int,angle:float,drive:float) -> void:
         # never drapes a great loop: its almost vertical lead sheds most sag.
         mast.stays[j].set_instance_shader_parameter("sag_ratio", lerpf(.003, .042, ease))
 
+# Four load-bearing falls, with two blocks at right angles to avoid crossing.
+# In the block's glTF, wheels rotate about X, at X=±.030; the bore radius
+# of the groove is .053. The old four full-length rods crossed the wooden
+# cheeks/eyes, and their 19%-of-span strops stretched as the boom swung out.
+func _sheet_tackle(mast:Mast) -> void:
+    var boom_anchor:=mast.mount.transform*(mast.boom_mesh.transform*mast.boom_eye)
+    var axis:=(boom_anchor-mast.pad).normalized()
+    var up_pin:=boom_anchor-axis*UPPER_STROP
+    var lo_pin:=mast.pad+axis*LOWER_STROP
+    var lead:=mast.winch-lo_pin
+    var across:=(lead-axis*lead.dot(axis)).normalized()
+    if across.length_squared()<.5:
+        across=axis.cross(Vector3.RIGHT if absf(axis.x)<.8 else Vector3.FORWARD).normalized()
+    var lower:=Basis(axis.cross(across),axis,across)
+    var upper:=Basis(-across,axis,lower.x)
+    mast.blocks[0].transform=Transform3D(upper,up_pin)
+    mast.blocks[1].transform=Transform3D(lower,lo_pin)
+    _span(mast.strops[0],up_pin+axis*.162,boom_anchor,.013)
+    _span(mast.strops[1],mast.pad,lo_pin-axis*.162,.013)
+    var ux:=upper.x*SHEAVE_TRACK
+    var uz:=upper.z*SHEAVE_RADIUS
+    var lx:=lower.x*SHEAVE_TRACK
+    var lz:=lower.z*SHEAVE_RADIUS
+    # The standing part is seized to the heel tie between the cheeks.
+    _span(mast.tackles[0],lo_pin+axis*.066,up_pin-ux-uz,SHEET_RADIUS)
+    _span(mast.tackles[1],up_pin-ux+uz,lo_pin+lx+lz,SHEET_RADIUS)
+    _span(mast.tackles[2],lo_pin+lx-lz,up_pin+ux+uz,SHEET_RADIUS)
+    _span(mast.tackles[3],up_pin+ux-uz,lo_pin-lx-lz,SHEET_RADIUS)
+    var side_lead:=lead.dot(across)
+    var axial_lead:=lead.dot(axis)
+    var turn:=atan2(side_lead,-axial_lead)+asin(clampf(SHEAVE_RADIUS/maxf(.064,lead.length()),0.,1.))
+    mast.bends[3].set_instance_shader_parameter("bend_radians",turn)
+    var exit_point:=lo_pin-lx-axis*sin(turn)*SHEAVE_RADIUS-across*cos(turn)*SHEAVE_RADIUS
+    _span(mast.sheet_tail,exit_point,mast.winch,SHEET_RADIUS)
+
 func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:float,storm:float) -> void:
+    rudder_blade.rotation.y=clampf(rudder,-1.,1.)*MAX_RUDDER_ANGLE
     var full:=.041+.959*smoothstep(.0,.724,trim)
     var tops:=smoothstep(.724,1.,trim)
     var wind:=clampf(lateral,-1.,1.)
@@ -457,19 +550,7 @@ func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:f
             var connection:=gaff_a.lerp(gaff_b,.443+.357*j)
             _span(mast.bridle[j],block,connection,.017)
         _span(mast.throat_rope,mast.head+Vector3(0,0,.091),gaff_a,.021)
-        var anchor_h:=mast.mount.transform*mast.foot.lerp(lower_corner,.805)
-        var pad:=mast.pad
-        var strap:=anchor_h.lerp(pad,.19)
-        var floor_block:=pad.lerp(anchor_h,.191)
-        var axis:=(anchor_h-pad).normalized()
-        var rotation_axis:=Quaternion(Vector3.UP,axis)
-        mast.blocks[0].position=strap
-        mast.blocks[1].position=floor_block
-        mast.blocks[0].quaternion=rotation_axis
-        mast.blocks[1].quaternion=rotation_axis
-        for j in 4:
-            var offset:=rotation_axis*Vector3((j-1.5)*.049,0.,(j%2-.5)*.044)
-            _span(mast.tackles[j],anchor_h+offset,pad+offset,.015)
+        _sheet_tackle(mast)
     for i in jibs.size():
         var jib:=jibs[i]
         var span:Vector2=HEADSAIL_SET[i]
