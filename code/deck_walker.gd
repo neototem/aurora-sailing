@@ -22,6 +22,12 @@ var distance_walked:=0.
 var step_serial:=0 # odd/even supports alternate once per actual contact
 var last_step_speed:=0. # planar metres/second at the last completed step
 var input:=Vector2.ZERO
+# Optional swept fitting with sailor clearance, in ship-local XZ. Empty on
+# older models. Keep the immutable hull bake unchanged for both variants.
+var station_obstacle:=Rect2()
+
+func can_stand(p:Vector2)->bool:
+	return is_clear(p) and not station_obstacle.has_point(p)
 
 static func floor_height(p:Vector2)->float:
 	# tools/hull/loft.mjs: sheer, crown and .008m finished deck planking.
@@ -38,7 +44,7 @@ static func is_clear(p:Vector2)->bool: return cell(p)!=35
 
 func board(eye:Vector3)->bool:
 	var p:=Vector2(eye.x,eye.z)
-	if not is_clear(p):return false # never snap through a rail to a fallback cell
+	if not can_stand(p):return false # never snap through a rail to a fallback cell
 	feet=p;eye_height=eye.y-floor_height(p);rendered_eye_height=eye_height;stride_phase=0.;stop()
 	return true
 
@@ -52,9 +58,9 @@ func _slide(d:Vector2)->void:
 	var h:=d/n
 	for i in n:
 		var x:=feet+Vector2(h.x,0)
-		if is_clear(x): feet=x
+		if can_stand(x): feet=x
 		var z:=feet+Vector2(0,h.y)
-		if is_clear(z): feet=z
+		if can_stand(z): feet=z
 
 # World rise per metre over the deck in each ship-local axis. Includes the
 # baked sheer and crown, not just the ship origin's heel or a weather preset.
