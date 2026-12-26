@@ -370,7 +370,52 @@ func _open_bow(fraction:float) -> void:
         _split_shell.visible=true
     _split_shell.set_blend_shape_value(0,fraction)
 
+# The collision apron is never loaded or drawn on an undamaged, unused ship.
+const MAT_PATH := "res://art/damagecontrol_mat.glb"
+const MAT_KEYS := [0.,.11,.22,.33,.44,.55,.65,.73,.82,.91,1.]
+var _apron:MeshInstance3D
+var _apron_pose := 0.
+
+func mat_interaction_point() -> Vector3:
+    return Vector3(-.68,2.414493,-8.20)
+
+func mat_prompt_point() -> Vector3:
+    return Vector3(-1.2425,2.87,-8.20)
+
+func _haul_apron(fraction:float) -> void:
+    if not is_finite(fraction): return
+    var p:=clampf(fraction,0.,1.)
+    if p==_apron_pose:return
+    _apron_pose=p
+    if p<=0.:
+        if _apron!=null:_apron.visible=false
+        return
+    if _apron==null:
+        var rig:Node3D=(load(MAT_PATH) as PackedScene).instantiate()
+        rig.name="Port bow collision mat"
+        add_child(rig)
+        _apron=rig if rig is MeshInstance3D else rig.find_children("*","MeshInstance3D",true,false)[0]
+        # Imported bounds default to the rolled-up form. Include entire pull
+        # under the keel so the deployed sheet never disappears mid-voyage.
+        for i in _apron.mesh.get_surface_count():
+            var src:=_apron.mesh.surface_get_material(i) as StandardMaterial3D
+            if src==null or src.resource_name=="Tarred hemp":continue
+            var flax:=src.duplicate() as StandardMaterial3D
+            flax.albedo_texture=LINEN
+            flax.normal_enabled=true;flax.normal_texture=LINEN_NORMAL;flax.normal_scale=.4
+            _apron.set_surface_override_material(i,flax)
+        _apron.custom_aabb=AABB(Vector3(-2.1,-2.9,-10.1),Vector3(4.2,6.1,3.1))
+    _apron.visible=true
+    var hi:=1
+    while hi<MAT_KEYS.size()-1 and p>float(MAT_KEYS[hi]):hi+=1
+    var t:=inverse_lerp(float(MAT_KEYS[hi-1]),float(MAT_KEYS[hi]),p)
+    for i in MAT_KEYS.size()-1:
+        var weight:=t if i==hi-1 else (1.-t if i==hi-2 else 0.)
+        if _apron.get_blend_shape_value(i)!=weight:_apron.set_blend_shape_value(i,weight)
+
 func apply_damage(state) -> void:
+    var hauled=state.get("mat_progress")
+    if hauled!=null:_haul_apron(float(hauled))
     # Same aggregate opening as the pressure-driven flow solver: port is a
     # representative bow seam, not a claim that the solver resolves each side.
     if state.has_method("breach_area_m2"):
