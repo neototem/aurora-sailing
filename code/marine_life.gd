@@ -14,6 +14,12 @@ var center := Vector2.ZERO
 var anchor := Vector2.ZERO
 var course := Vector2.RIGHT
 var avoid := Vector2.ZERO
+var shoal_response := Vector2.ZERO
+# World-oriented offsets: changing tack cannot swivel a startled fish round the boat.
+var scatter := PackedVector2Array()
+var dart := PackedVector2Array()
+var stimulus := PackedFloat32Array()
+var alarm := 0.
 var course0 := Vector2.RIGHT
 var depth := 1.35
 var visibility := 0.
@@ -82,7 +88,10 @@ func begin(t:float, boat:Vector2, fwd:Vector2) -> void:
  var side:=Vector2(-fwd.y,fwd.x)*(1. if first or rng.randf()>.5 else -1.)
  anchor=boat+side*(7.8 if first else rng.randf_range(8.,17.))+fwd*(13. if first else rng.randf_range(16.,29.))
  course0=(fwd*.67+side*.74).normalized()
- avoid=Vector2.ZERO
+ avoid=Vector2.ZERO;shoal_response=Vector2.ZERO;alarm=0.
+ scatter.resize(SWIMMERS);scatter.fill(Vector2.ZERO)
+ dart.resize(SWIMMERS);dart.fill(Vector2.ZERO)
+ stimulus.resize(SWIMMERS);stimulus.fill(0.)
  groups.clear();phase.clear();sizes.clear()
  # Seed an elongated shoal with space for every fish, rather than a grid.
  # Choose the best of several candidates when a region is crowded.
@@ -102,6 +111,27 @@ func begin(t:float, boat:Vector2, fwd:Vector2) -> void:
   phase.append(rng.randf_range(0.,TAU))
   sizes.append(rng.randf_range(.38,.58))
   school.set_instance_custom_data(i,Color(phase[i]/TAU,rng.randf(),0,1))
+
+# Metres in the water frame. This is a behavioural cue, not a pressure
+# measurement or a GPU wake readback. The two arms open at the same 0.33
+# slope as ocean.skin_height. A stationary hull still has a close safety zone,
+# but no advancing shoulder/wake. Use soft radial ends rather than a rectangle.
+static func disturbance(r:Vector2,fwd:Vector2,side:Vector2,drive:float)->Vector2:
+ var axial:=r.dot(fwd)
+ var signed_beam:=r.dot(side)
+ var outward:=side*signed_beam+fwd*(axial-clampf(axial,-8.25,8.63))
+ var distance:=outward.length()
+ var close:=(1.-smoothstep(2.5,6.3,distance))*.43
+ var moving:=(1.-smoothstep(3.,12.3,distance))*drive
+ var aft:=10.93-axial
+ var arm:=(1.-smoothstep(.8,4.9,absf(absf(signed_beam)-aft*.33)))
+ arm*=smoothstep(8.,17.,aft)*(1.-smoothstep(23.,47.,aft))*.55*drive
+ if arm>maxf(close,moving):
+  # React across the nearby arm rather than pointing along the ship's track.
+  outward=side*(1. if signed_beam>=0. else -1.)
+  return outward*arm
+ var dir:=outward/maxf(2.6,distance)
+ return dir*maxf(close,moving)
 
 func update_school(t:float,boat:Vector2,fwd:Vector2,speed:float,storm:float,
   quality:int,mat:ShaderMaterial) -> void:
@@ -124,6 +154,11 @@ func update_school(t:float,boat:Vector2,fwd:Vector2,speed:float,storm:float,
  var dt:=clampf(t-previous_time,0.,.15) if previous_time>=0. else 0.
  previous_time=t
  var age:=t-encounter_start
+ if age>=LIVE_SECONDS:
+  # Empty sea between encounters: no stimulus/geometry work for the pool.
+  visibility=0.
+  water_mat.set_shader_parameter("marine_visibility",0.)
+  return
  var bend:=sin(age*.134+sequence)*.28
  course=course0.rotated(bend)
  var star:=Vector2(-course0.y,course0.x)
@@ -132,17 +167,47 @@ func update_school(t:float,boat:Vector2,fwd:Vector2,speed:float,storm:float,
  # The escape offset has inertia; a heading change never rotates the school
  # around the ship nor does a school follow a departing hull.
  var ship_side:=Vector2(-fwd.y,fwd.x)
- var d:=path+avoid-boat
- var axial:=d.dot(fwd)
- var signed_lateral:=d.dot(ship_side)
- var pressure:=(1.-smoothstep(3.,10.8,absf(signed_lateral)))*(1.-smoothstep(10.,21.,absf(axial)))
- var escape:=ship_side*(1. if signed_lateral>=0. else -1.)
- # Preserve emerged displacement (no snapping back into the keel).
- avoid+=escape*pressure*(.66+.045*clampf(speed,0.,12.))*dt
- var swim:=course*.91+escape*pressure*.49
- course=swim.normalized()
+ var drive:=smoothstep(.35,7.0,speed)
+ var cue:=disturbance(path+avoid-boat,fwd,ship_side,drive)
+ # The school can carry some displacement beyond the disturbance. Both the
+ # collective turn and individual motions ease; flipping helm is not a snap.
+ shoal_response=shoal_response.lerp(cue,1.-exp(-2.1*dt))
+ avoid+=shoal_response*(.66+.045*clampf(speed,0.,12.))*dt
+ course=(course*.91+shoal_response*.49).normalized()
  center=path+avoid
- depth=1.31+.22*sin(age*.16+sequence)+.78*pressure+.70*storm
+ var lateral:=Vector2(-course.y,course.x)
+ var mean_cue:=0.
+ var nearest_keel_sq:=1.e9
+ var near_ship:=center.distance_squared_to(boat)<56.*56.
+ # The response is updated at simulation time for ALL fish, not atlas refresh
+ # or visible-instance frequency. A quality switch must not change behaviour.
+ for i in SWIMMERS:
+  var slot:=lateral*groups[i].x+course*groups[i].y
+  var r:=center-boat+slot+scatter[i]
+  var local_cue:=Vector2.ZERO
+  if near_ship:
+   local_cue=disturbance(r,fwd,ship_side,drive)
+   var near_axis:=r-fwd*clampf(r.dot(fwd),-10.96,10.93)
+   nearest_keel_sq=minf(nearest_keel_sq,near_axis.length_squared())
+  var level:=local_cue.length()
+  mean_cue+=level
+  var rate:=2.25 if level>stimulus[i] else .59
+  var gain:=1.-exp(-rate*dt)
+  stimulus[i]=lerpf(stimulus[i],level,gain)
+  # Near-side animals break formation first. Neighbours keep their own
+  # bearing, then regain spacing more slowly once the disturbance passes.
+  var goal:=local_cue*(1.10+.37*sizes[i]/.58)
+  var next:=scatter[i].lerp(goal,gain)
+  if dt>.000001:
+   dart[i]=dart[i].lerp((next-scatter[i])/dt,1.-exp(-4.8*dt))
+  scatter[i]=next
+ alarm=lerpf(alarm,mean_cue/float(SWIMMERS),1.-exp(-dt*(2.1 if mean_cue>alarm*SWIMMERS else .65)))
+ # The atlas has one optical depth, not 28 free-roaming physics bodies.
+ # Sound before the school crosses the design waterplane: ship.res reaches
+ # -2.66 m upright. Reserve 3.24 m at the keel, ease across the approach.
+ var quiet_depth:=1.31+.22*sin(age*.16+sequence)
+ var keel:=1.-smoothstep(3.6,9.6,sqrt(nearest_keel_sq))
+ depth=maxf(quiet_depth+.78*alarm,lerpf(quiet_depth,3.24,keel))+.70*storm
  visibility=smoothstep(0.,2.,age)*(1.-smoothstep(LIVE_SECONDS-4.,LIVE_SECONDS,age))
  visibility*=1.-smoothstep(28.,48.,center.distance_to(boat))
  visibility*=1.-smoothstep(.69,.94,storm)
@@ -151,16 +216,15 @@ func update_school(t:float,boat:Vector2,fwd:Vector2,speed:float,storm:float,
   return
  if not force and t-last_atlas<1./ATLAS_HZ[tier]: return
  last_atlas=t
- var lateral:=Vector2(-course.y,course.x)
  var school_bank:=.33*sin(age*.82+.6*sin(age*.25))
  for i in school.visible_instance_count:
   var q:=groups[i]
   var p:=phase[i]
   var ahead:=q.y+.20*sin(age*.44+p)
   var across:=q.x*(1.+.13*sin(age*.66))+.43*sin(.77*age+.38*q.y)+.11*sin(age*.92+p)
-  var offset:=lateral*across+course*ahead
+  var offset:=(lateral*across+course*ahead+scatter[i]).limit_length(SPAN*.5-.34)
   var turn:=.17*cos(.77*age+.38*q.y)+.055*cos(age*.92+p)
-  var heading:=course.rotated(turn)
+  var heading:=(course.rotated(turn)*.91+dart[i].limit_length(.72)).normalized()
   var bank:=school_bank+.22*sin(age*1.43+p)+.11*q.x
   var pose:=Basis(Vector3.UP,atan2(-heading.x,-heading.y))*Basis(Vector3.FORWARD,bank)
   pose=pose.scaled(Vector3.ONE*sizes[i])
