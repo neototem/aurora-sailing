@@ -65,6 +65,8 @@ const RIG = [
 # staysail open longest to keep the centre of effort nearer the mast.
 const HEADSAIL_SET = [Vector2(.451,.872),Vector2(.207,.629),Vector2(.031,.459)]
 
+const STOWED_LIMIT := .045
+
 class Fabric:
     var material: ShaderMaterial
     var mesh: MeshInstance3D
@@ -135,8 +137,10 @@ class Jib:
     var stowed:=false
     var stowed_set:=0.
     var last_set:=1.
+    var reseed_clew:=false
 
 var _sail_stage := 0
+var _restore_caps:Array=[]
 var _rudder_factor := 1.
 var _damaged_canvas := {}
 var rudder_blade: Node3D
@@ -414,6 +418,29 @@ func _haul_apron(fraction:float) -> void:
         var weight:=t if i==hi-1 else (1.-t if i==hi-2 else 0.)
         if _apron.get_blend_shape_value(i)!=weight:_apron.set_blend_shape_value(i,weight)
 
+# A failed jib that was still rolled keeps its actual area at failure. A
+# released clew has no cap. This history is not derivable from today's trim.
+func jib_stow_checkpoint()->Array:
+    var caps:=[]
+    for jib in jibs:caps.append(jib.stowed_set if jib.stowed else -1.)
+    return caps
+
+static func valid_jib_checkpoint(caps)->bool:
+    if not caps is Array or caps.size()!=HEADSAIL_SET.size():return false
+    for cap in caps:
+        if typeof(cap)!=TYPE_FLOAT or not is_finite(cap):return false
+        if cap!=-1. and (cap<0. or cap>=STOWED_LIMIT):return false
+    return true
+
+func restore_jib_checkpoint(caps:Array,canvas:float)->void:
+    _restore_caps=caps.duplicate()
+    if _restore_caps.is_empty():
+        # Earlier files have no tear-time history. Use the SAVED hoist, not
+        # the outgoing voyage's last rendered pose, to choose a stable fallback.
+        for span:Vector2 in HEADSAIL_SET:
+            var area:=smoothstep(span.x,span.y,canvas)
+            _restore_caps.append(area if area<STOWED_LIMIT else -1.)
+
 func apply_damage(state) -> void:
     var hauled=state.get("mat_progress")
     if hauled!=null:
@@ -438,11 +465,24 @@ func apply_damage(state) -> void:
     # failure, mutate gameplay, or multiply the sail-force calculation here.
     _rudder_factor=clampf(float(state.steering_factor()),0.,1.)
     var stage:=clampi(int(state.stage(state.sail)),0,3)
-    if stage==_sail_stage: return
-    if stage==3:
+    var restoring:=not _restore_caps.is_empty()
+    if stage==_sail_stage and not restoring:return
+    if restoring:
+        for i in jibs.size():
+            var jib:=jibs[i]
+            var cap:float=_restore_caps[i]
+            jib.stowed=stage==3 and cap>=0.
+            jib.stowed_set=cap if jib.stowed else 0.
+            jib.last_t=-1.
+            jib.credit=0.
+            jib.loose_root.visible=false
+            jib.thimble.visible=true
+            jib.reseed_clew=stage==3 and not jib.stowed
+        _restore_caps.clear()
+    elif stage==3:
         for jib in jibs:
             # A furled corner is at its stay, not flying over the foredeck.
-            jib.stowed=jib.last_set<.045
+            jib.stowed=jib.last_set<STOWED_LIMIT
             jib.stowed_set=jib.last_set
     else:
         for jib in jibs:
@@ -957,7 +997,8 @@ func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:f
         # follows the square root of the area still gathered there.
         var rolled_canvas:float=ROLLED_REMAINDER[_sail_stage]
         _span(jib.rolled,jib.foot,jib.head,.021+.084*sqrt(1.-unfurl)*rolled_canvas)
-        if _sail_stage==3 and not jib.stowed:
+        var released:=_sail_stage==3 and not jib.stowed
+        if released and not jib.reseed_clew:
             _draw_loose(jib,t,i)
             continue
         jib.thimble.position=clew
@@ -974,6 +1015,11 @@ func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:f
             var clearance := .23 * (absf(clew.y - lead.y) + .08)
             var dip_limit := lerpf(.028, .186, eased_sheet)
             line.set_instance_shader_parameter("sag_ratio", minf(ratio, minf(clearance, dip_limit) / chord))
+        if released:
+            # Only on the first restored draw: seed the cosmetic rope from
+            # this voyage's actual eye and leads, never from the outgoing rig.
+            jib.reseed_clew=false
+            _draw_loose(jib,t,i)
     flag_material.set_shader_parameter("sim_time",t)
     flag_material.set_shader_parameter("orientation",flag)
     flag_material.set_shader_parameter("strength",.547+storm*.41)
