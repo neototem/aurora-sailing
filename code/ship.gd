@@ -8,6 +8,11 @@ const BOOM_JAWS = preload("res://art/foundation_ship_boom.glb")
 const TACK_BAIL := Vector3(0.,.197,.382) # top bearing face, jaw-local
 const DAMAGE_PRESSURE := [1.,.95,.71,.045]
 const ROLLED_REMAINDER := [1.,.97,.80,.39]
+const BLOWN_CORNER = preload("res://art/immersion_torn_clew.glb")
+const FOREDECK = preload("res://art/immersion_foredeck_contact.gd")
+const SHEET_HALVES := 6
+const SHEET_STEP := 1./60.
+const SHEET_RADIUS_JIB := .016
 const RUDDER = preload("res://art/expanse_rudder.glb")
 const RUDDER_STATION := 9.985
 const MAX_RUDDER_ANGLE := 32.0 * PI / 180.0
@@ -96,6 +101,17 @@ class Jib:
     var sheets: Array[MeshInstance3D]=[]
     var thimble: MeshInstance3D
     var rolled: MeshInstance3D
+    var loose_root: Node3D
+    var recovered: MultiMesh
+    var corner: Node3D
+    var cord:=PackedVector3Array()
+    var old_cord:=PackedVector3Array()
+    var lengths:=PackedFloat32Array()
+    var last_t:=-1.
+    var credit:=0.
+    var stowed:=false
+    var stowed_set:=0.
+    var last_set:=1.
 
 var _sail_stage := 0
 var _rudder_factor := 1.
@@ -116,6 +132,8 @@ var gaff_shape: CylinderMesh
 var sheave_shape: SphereMesh
 var sheet_shape: CylinderMesh
 var _last_storm:float = -1.
+var _contact_heights:=PackedByteArray()
+var _fallen_tube:CylinderMesh
 
 func _ready() -> void:
     name = "Aurora"
@@ -269,6 +287,17 @@ func apply_damage(state) -> void:
     _rudder_factor=clampf(float(state.steering_factor()),0.,1.)
     var stage:=clampi(int(state.stage(state.sail)),0,3)
     if stage==_sail_stage: return
+    if stage==3:
+        for jib in jibs:
+            # A furled corner is at its stay, not flying over the foredeck.
+            jib.stowed=jib.last_set<.045
+            jib.stowed_set=jib.last_set
+    else:
+        for jib in jibs:
+            jib.last_t=-1.
+            jib.stowed=false
+            jib.loose_root.visible=false
+            jib.thimble.visible=true
     _sail_stage=stage
     for i in masts.size():
         masts[i].main.mesh.mesh=_ripped_mesh(stage,i)
@@ -475,6 +504,10 @@ func _jib(idx:int) -> void:
     jib.clew=Vector3(0,height,-9.54+3.262*delta)
     jib.sail=_sail(self,"Headsail "+str(idx+1),2,1.324-.398*delta,9.-idx,idx*1.223)
     jib.rolled=_add_mesh(self,furled_shape,"Wrapped staysail")
+    jib.loose_root=Node3D.new()
+    jib.loose_root.name="Lost headsail clew "+str(idx+1)
+    jib.loose_root.visible=false
+    add_child(jib.loose_root)
     jib.thimble=_sheave(self)
     jib.thimble.scale=Vector3(.133,.181,.137)
     for side in 2:
@@ -576,6 +609,134 @@ func _sheet_tackle(mast:Mast) -> void:
     var exit_point:=lo_pin-lx-axis*sin(turn)*SHEAVE_RADIUS-across*cos(turn)*SHEAVE_RADIUS
     _span(mast.sheet_tail,exit_point,mast.winch,SHEET_RADIUS)
 
+# The old rig kept its thimble and two sheets hanging at an empty UV corner
+# when a sail blew out. Here the reinforced corner leaves with the sheets.
+# Each pair is one twelve-segment rope with a heavy point at the cringle.
+# Both fairleads remain fixed in the hull's frame, even on origin rebases.
+func _jib_lead(i:int,sgn:float)->Vector3:
+    return _rail(-10.77+20.95*float(3+i)/24.,sgn)+Vector3.UP*.633
+
+func _prepare_loose(j:Jib) -> void:
+    if j.recovered!=null:return
+    if _contact_heights.is_empty():
+        _contact_heights=Marshalls.base64_to_raw(FOREDECK.BYTES).decompress(FOREDECK.NX*FOREDECK.NZ,FileAccess.COMPRESSION_DEFLATE)
+    if not _fallen_tube:
+        _fallen_tube=_pole(8)
+        _fallen_tube.cap_top=false;_fallen_tube.cap_bottom=false
+        _fallen_tube.material=running[0]
+    j.corner=BLOWN_CORNER.instantiate()
+    j.loose_root.add_child(j.corner)
+    j.recovered=MultiMesh.new()
+    j.recovered.transform_format=MultiMesh.TRANSFORM_3D
+    j.recovered.mesh=_fallen_tube
+    j.recovered.instance_count=SHEET_HALVES*2
+    var lines:=MultiMeshInstance3D.new()
+    lines.name="Two slack sheets"
+    lines.multimesh=j.recovered
+    lines.custom_aabb=AABB(Vector3(-14.,-11.,-24.),Vector3(28.,22.,29.))
+    lines.set_instance_shader_parameter("sag_ratio",0.)
+    j.loose_root.add_child(lines)
+    j.cord.resize(SHEET_HALVES*2+1)
+    j.old_cord.resize(j.cord.size())
+    j.lengths.resize(j.cord.size()-1)
+
+func _drop_clew(j:Jib,t:float,i:int) -> void:
+    _prepare_loose(j)
+    var left:=_jib_lead(i,1.);var right:=_jib_lead(i,-1.)
+    # Use the last drawn, actual positions, not the intact FULL-hoist preset.
+    var eye:=j.thimble.position
+    for n in j.cord.size():
+        var half:=0 if n<=SHEET_HALVES else 1
+        var f:=float(n if half==0 else n-SHEET_HALVES)/SHEET_HALVES
+        var l:Vector3=left if half==0 else eye
+        var r:Vector3=eye if half==0 else right
+        var pos:=l.lerp(r,f)
+        var chord:=l.distance_to(r)
+        var along:=(r-l).normalized()
+        var gravity:=global_transform.basis.inverse()*Vector3.DOWN
+        var sag:float=j.sheets[half].get_instance_shader_parameter("sag_ratio")
+        pos+=(gravity-along*gravity.dot(along))*minf(.48,chord*sag)*4.*f*(1.-f)
+        j.cord[n]=pos;j.old_cord[n]=pos
+        if n>0:j.lengths[n-1]=maxf(.0001,pos.distance_to(j.cord[n-1]))
+    j.last_t=t;j.credit=0.
+    j.thimble.visible=false
+    j.loose_root.visible=true
+    for line in j.sheets:line.visible=false
+
+func _foredeck_top(p:Vector3)->float:
+    var ix:=roundi((p.x-FOREDECK.X)/FOREDECK.STEP)
+    var iz:=roundi((p.z-FOREDECK.Z)/FOREDECK.STEP)
+    if ix<0 or ix>=FOREDECK.NX or iz<0 or iz>=FOREDECK.NZ:return -100.
+    var b:=int(_contact_heights[iz*FOREDECK.NX+ix])
+    return FOREDECK.BASE+(b-1)*FOREDECK.QUANT if b>0 else -100.
+
+func _loose_step(j:Jib,down:Vector3) -> void:
+    var end:=j.cord.size()-1
+    for n in range(1,end):
+        var p:=j.cord[n];var prev:=j.old_cord[n];j.old_cord[n]=p
+        # Damped in air, more traction at wood contact. Time is simulation
+        # time (never render delta), so scene pause cannot uncoil a sheet.
+        var on_deck:=absf(p.y-_foredeck_top(p)-SHEET_RADIUS_JIB)<.037
+        var drag:=.74 if on_deck else .994
+        j.cord[n]=p+(p-prev)*drag+down*(9.81*SHEET_STEP*SHEET_STEP)
+    # Alternating over-relaxation keeps segment elongation bounded without
+    # building rope joints, rigid bodies, or sub-stepping the whole scene.
+    for rep in 10:
+        for step in end:
+            var a:=step if rep%2==0 else end-1-step
+            var b:=a+1
+            var d:=j.cord[b]-j.cord[a]
+            var length:=maxf(.00001,d.length())
+            var wa:=0. if a==0 else (.33 if a==SHEET_HALVES else 1.)
+            var wb:=0. if b==end else (.33 if b==SHEET_HALVES else 1.)
+            var c:=d*(1.34*(length-j.lengths[a])/(length*(wa+wb)))
+            if a>0:j.cord[a]+=c*wa
+            if b<end:j.cord[b]-=c*wb
+        for n in range(1,end):
+            var p:=j.cord[n]
+            var floor_y:=_foredeck_top(p)+SHEET_RADIUS_JIB
+            if p.y>=floor_y:continue
+            # Catches deck, forehatch, cap rail and windlass from their real
+            # triangle-top field. Don't jump onto a higher rail from below.
+            var old:=j.old_cord[n]
+            var old_top:=_foredeck_top(old)+SHEET_RADIUS_JIB
+            if old.y<floor_y-.09 and old_top<floor_y-.10:
+                p.x=old.x;p.z=old.z;p.y=maxf(p.y,old_top)
+            else:
+                p.y=floor_y
+            j.cord[n]=p
+
+func _draw_loose(j:Jib,t:float,i:int) -> void:
+    if j.last_t<0.:_drop_clew(j,t,i)
+    # Retain a proper fixed-step remainder at both 30 and 60 presented FPS.
+    # A discontinuous clock seek does NOT cause a many-second mass catch-up.
+    var elapsed:=t-j.last_t
+    if elapsed<0.:elapsed=0.;j.credit=0.
+    j.last_t=t
+    j.credit+=minf(elapsed,.20)
+    var down:Vector3=(global_transform.basis.inverse()*Vector3.DOWN).normalized()
+    var steps:=mini(12,floori((j.credit+.0000001)/SHEET_STEP))
+    for _n in steps:_loose_step(j,down)
+    j.credit=maxf(0.,j.credit-steps*SHEET_STEP)
+    var p:=j.cord[SHEET_HALVES]
+    j.corner.position=p
+    # The cringle is oriented by the two legs. The torn patch settles flat
+    # against wood; when hanging outside the rail, hang it from the eye.
+    var axis:Vector3=j.cord[SHEET_HALVES+1]-j.cord[SHEET_HALVES-1]
+    var yaw:=atan2(-axis.z,axis.x)
+    var floor_y:=_foredeck_top(p)
+    var drop:=smoothstep(.09,.53,p.y-floor_y)
+    j.corner.rotation=Vector3(lerpf(0.,1.20,drop),yaw,0.)
+    for n in j.lengths.size():
+        var a:=j.cord[n];var b:=j.cord[n+1];var d:=b-a
+        var y:=d.normalized()
+        var across:=(Vector3.FORWARD if absf(y.z)<.85 else Vector3.RIGHT).cross(y).normalized()
+        if y.length_squared()<.5:y=Vector3.UP;across=Vector3.RIGHT
+        # Tiny overlap avoids cracks at segment joints; the centreline tests
+        # use the actual physical endpoints rather than the flared endcaps.
+        var tr:=Transform3D(Basis(across*SHEET_RADIUS_JIB,y*(d.length()+.006),across.cross(y)*SHEET_RADIUS_JIB),(a+b)*.5)
+        j.recovered.set_instance_transform(n,tr)
+
 func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:float,storm:float) -> void:
     rudder_blade.rotation.y=clampf(rudder,-1.,1.)*MAX_RUDDER_ANGLE*_rudder_factor
     var full:=.041+.959*smoothstep(.0,.724,trim)
@@ -631,6 +792,8 @@ func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:f
         var jib:=jibs[i]
         var span:Vector2=HEADSAIL_SET[i]
         var unfurl:=smoothstep(span.x,span.y,trim)
+        if _sail_stage==3 and jib.stowed:unfurl=minf(unfurl,jib.stowed_set)
+        jib.last_set=unfurl
         var swing:=eased*(.405-.041*i)+wind*(.126-.021*i)
         var clew:=jib.foot+(jib.clew-jib.foot).rotated(Vector3.UP,swing)*unfurl
         clew.y+=unfurl*(.039+.061*storm)*sin(2.06*t+i*.754)
@@ -639,13 +802,15 @@ func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:f
         # follows the square root of the area still gathered there.
         var rolled_canvas:float=ROLLED_REMAINDER[_sail_stage]
         _span(jib.rolled,jib.foot,jib.head,.021+.084*sqrt(1.-unfurl)*rolled_canvas)
+        if _sail_stage==3 and not jib.stowed:
+            _draw_loose(jib,t,i)
+            continue
         jib.thimble.position=clew
         for j in 2:
             var sign_x:float=1. if j==0 else -1.
             var line:=jib.sheets[j]
             # Lead to the cap rail at a stanchion ahead of the foremast.
-            var station:float=-10.77+20.95*float(3+i)/24.
-            var lead:=_rail(station,sign_x)+Vector3.UP*.633
+            var lead:=_jib_lead(i,sign_x)
             _span(line,clew,lead,.016)
             # Preserve bounded, load-dependent curvature with exact eyes.
             var eased_sheet := smoothstep(-.65, .74, -sign_x * wind)
