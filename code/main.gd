@@ -9,6 +9,8 @@ const REFLECTION_SETTLE_FRAMES := 24
 var reflection_settle_frames := 0
 var hud_elapsed := 0.0
 var authored_sun_angle := 0.0
+var damage_model
+var damage_visual:=false
 var nav = preload("res://code/navigation.gd").new()
 var water = preload("res://code/ocean.gd").new()
 var marine = preload("res://code/marine_life.gd").new()
@@ -74,6 +76,8 @@ func _ready() -> void:
 	ship.add_child(preload("res://art/carvings.glb").instantiate())
 	sound.ship=ship
 	add_child(sound)
+	damage_model=nav.get("damage")
+	damage_visual=damage_model!=null and ship.has_method("apply_damage")
 	authored_sun_angle = sky.sun.light_angular_distance
 	apply_quality()
 	water.advance(nav.time,nav.sea)
@@ -105,6 +109,7 @@ func save_settings() -> void:
 	cfg.save(settings_path)
 
 func apply_quality() -> void:
+	if ship.has_method("set_rig_quality"): ship.set_rig_quality(quality)
 	water.quality(quality)
 	sky.quality(quality)
 	RENDER_QUALITY.apply(get_viewport(), sky.sun, quality, authored_sun_angle)
@@ -129,6 +134,14 @@ func action(cmd:String) -> void:
 			return
 		"camera": camera.choose((camera.view+1)%3)
 		"reset": camera.choose(0)
+		"repair":
+			# Explicit practice reset only. Changing weather/quality or opening
+			# a menu must never heal the boat.
+			if not paused or damage_model==null:return
+			damage_model.reset()
+		"deck_walk":
+			if paused or not controls.focused:return
+			camera.deck_interact()
 		"sheet_mode":
 			if not paused: nav.set_manual_sheet(not nav.manual_sheet)
 		"horizon":
@@ -151,6 +164,8 @@ func action(cmd:String) -> void:
 				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 			save_settings()
 		"hide": hidden=not hidden
+	if cmd in ["pause","resume"] and camera.walking:
+		camera.set_walk_capture(not paused)
 	camera.dragging=false
 	if paused: draw_world(0.)
 	else: _sync_reflection_activity()
@@ -165,6 +180,8 @@ func _input(event:InputEvent) -> void:
 		elif k==KEY_F11: action("fullscreen")
 		elif not paused:
 			match k:
+				KEY_E:
+					if not event.ctrl_pressed and not event.alt_pressed: action("deck_walk")
 				KEY_C: action("camera")
 				KEY_T: action("light")
 				KEY_R: action("reset")
@@ -187,6 +204,7 @@ func drive(dt:float,turn:float,hoist:float,ease:float = 0.) -> void:
 			recenter()
 		water.advance(nav.time,nav.sea)
 		nav.buoyancy(FIXED,water.surface)
+		if damage_model!=null: damage_model.step(nav,FIXED)
 		step_timer-=FIXED
 	draw_world(dt)
 
@@ -196,6 +214,7 @@ func draw_world(dt:float) -> void:
 	sky.storm_light(nav.time,nav.storm,sound.flash,sound.flash_azimuth)
 	ship.transform=nav.pose()
 	hardware.update_hardware(dt,nav.heading,nav.rudder,nav.storm)
+	if damage_visual: ship.apply_damage(damage_model)
 	ship.update_ship(nav.time,nav.canvas,nav.lateral,nav.boom,nav.flag,nav.rudder,nav.storm)
 	lamps.update_lamps(nav.time,float(light_mode==3),nav.storm)
 	if dark!=(light_mode==3):
@@ -220,10 +239,14 @@ func draw_world(dt:float) -> void:
 	_refresh_reflection_activity()
 
 func instruments() -> void:
-	ui.display_state({"heading":nav.heading,"speed":nav.speed,"wind_dir":nav.wind_dir,
+	var condition:Dictionary={}
+	if damage_model!=null:
+		condition={"sail":damage_model.sail,"hull":damage_model.hull,"rudder":damage_model.rudder,
+			"flood":damage_model.flood,"stage":damage_model.worst_stage()}
+	ui.display_state({"damage":condition,"heading":nav.heading,"speed":nav.speed,"wind_dir":nav.wind_dir,
 		"wind":nav.wind,"helm":nav.helm_readings(),"trim":nav.trim,"miles":nav.miles,"weather":nav.weather,
 		"light":light_mode,"camera":camera.view,"horizon":camera.level_horizon,"paused":paused,"muted":muted,
-		"hidden":hidden,"quality":quality})
+		"hidden":hidden,"quality":quality,"walking":camera.walking,"wheel_reach":camera.helm_reach()})
 
 func _process(dt:float) -> void:
 	dt=minf(.16667,dt)
@@ -231,7 +254,12 @@ func _process(dt:float) -> void:
 	if not paused:
 		var turn:=float(Input.is_physical_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT))-float(Input.is_physical_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
 		var hoist:=float(Input.is_physical_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP))-float(Input.is_physical_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN))
-		drive(dt,turn if turn!=0. else pad.x,hoist if hoist!=0. else pad.y,controls.sheet_input(paused))
+		if camera.walking:
+			# An unattended wheel returns amidships; walking is not remote steering.
+			camera.walker.input=controls.walk_input()
+			drive(dt,0.,0.,0.)
+		else:
+			drive(dt,turn if turn!=0. else pad.x,hoist if hoist!=0. else pad.y,controls.sheet_input(paused))
 	if paused and reflection_settle_frames > 0:
 		reflection_settle_frames -= 1
 		if reflection_settle_frames == 0:

@@ -29,9 +29,9 @@ class InstrumentFace extends Control:
 		JOY_BUTTON_DPAD_LEFT: KEY_LEFT, JOY_BUTTON_DPAD_RIGHT: KEY_RIGHT,
 		JOY_BUTTON_A: KEY_ENTER, JOY_BUTTON_B: KEY_ESCAPE, JOY_BUTTON_START: KEY_ESCAPE
 	}
-	const KEYS := [["Прилади", "H"], ["Пауза", "Esc"], ["Камера", "C"], ["Хвилі", "3", "2", "1"],
+	const KEYS := [["На палубу", "E"], ["Прилади", "H"], ["Пауза", "Esc"], ["Камера", "C"], ["Хвилі", "3", "2", "1"],
 		["Вітрила", "S", "W"], ["Кермо", "D", "A"]]
-	const PAD_KEYS := [["Прилади", "X"], ["Пауза", "Start"], ["Камера", "Y"], ["Огляд", "RS"],
+	const PAD_KEYS := [["На палубу", "B+A"], ["Прилади", "X"], ["Пауза", "Start"], ["Камера", "Y"], ["Огляд", "RS"],
 		["Вітрила", "LT", "RT"], ["Кермо", "LS"]]
 	const BONE := Color("fff9e9")
 	const GOLD := Color("ffd18c")
@@ -43,7 +43,7 @@ class InstrumentFace extends Control:
 	const CAMERAS := ["Зовнішня", "З носа", "Від штурвала"]
 	const QUALITY := ["Економна", "Збалансована", "Висока"]
 	const ITEMS := ["resume", "weather0", "weather1", "weather2", "light", "camera",
-		"quality", "mute", "fullscreen", "reset", "quit"]
+		"quality", "mute", "fullscreen", "reset", "repair", "quit"]
 	const PANEL_WIDTH := 570.0
 	const MARGIN := 43.0
 	const INNER := PANEL_WIDTH - MARGIN * 2.0
@@ -108,9 +108,13 @@ class InstrumentFace extends Control:
 	func display(next: Dictionary) -> void:
 		var now := _seconds()
 		var show_menu := bool(next.paused)
+		if next.get("walking",false)!=state.get("walking",false):
+			hint_until=now+7.
 		if not state.is_empty() and not show_menu and not menu and not next.hidden:
 			var msg := ""
-			if state.weather != next.weather:
+			if state.get("walking",false)!=next.get("walking",false):
+				msg = "На палубі" if next.walking else "Біля штурвала"
+			elif state.weather != next.weather:
 				msg = OCEAN[next.weather]
 			elif state.light != next.light:
 				msg = LIGHTING[next.light]
@@ -131,7 +135,7 @@ class InstrumentFace extends Control:
 		# Button commands are discrete, not readings. Never delay a camera,
 		# weather, light, mute or quality change behind the 30Hz gauge rate.
 		if not state.is_empty():
-			for key in ["hidden","camera","light","weather","quality","muted","horizon"]:
+			for key in ["hidden","camera","light","weather","quality","muted","horizon","walking","wheel_reach"]:
 				if state.get(key) != next.get(key):
 					changed = true
 					break
@@ -222,6 +226,10 @@ class InstrumentFace extends Control:
 		if e is InputEventKey and e.pressed:
 			_menu_key(e.keycode, e.echo, false)
 
+	func _repair_available()->bool:
+		var d:Dictionary=state.get("damage",{})
+		return not d.is_empty() and (minf(d.sail,minf(d.rudder,d.hull))<.999 or d.flood>.001)
+
 	func _menu_key(key: int, echo: bool, from_pad: bool) -> void:
 		match key:
 			KEY_ESCAPE:
@@ -246,6 +254,8 @@ class InstrumentFace extends Control:
 					request.emit(ITEMS[choice])
 			_:
 				return
+		if ITEMS[choice]=="repair" and not _repair_available():
+			choice=ITEMS.find("reset") if key==KEY_UP else ITEMS.find("quit")
 		get_viewport().set_input_as_handled()
 		queue_redraw()
 
@@ -335,7 +345,7 @@ class InstrumentFace extends Control:
 		if alpha < 0.001:
 			return
 		if size.x < 1540.0:
-			_text(x, y - 54, "Y  ·  Камера     X  ·  Прилади     Start  ·  Пауза" if gamepad else "C  ·  Камера     H  ·  Прилади     Esc  ·  Пауза", 14, Color(BONE, alpha), false, 1, true)
+			_text(x, y - 54, "B + A  ·  На палубу     Y  ·  Камера     Start  ·  Пауза" if gamepad else "E  ·  На палубу     C  ·  Камера     Esc  ·  Пауза", 14, Color(BONE, alpha), false, 1, true)
 			return
 		var bindings := PAD_KEYS if gamepad else KEYS
 		for pair in bindings:
@@ -386,6 +396,24 @@ class InstrumentFace extends Control:
 		_text(480, y + 67, sheet_hint, 13, GOLD if manual else LIGHT, false, 0, true)
 
 	func _instruments() -> void:
+		var d:Dictionary=state.get("damage",{})
+		if not d.is_empty() and int(d.stage)>0:
+			var info:="Вітрила %d%%   ·   Кермо %d%%   ·   Корпус %d%%"%[roundi(d.sail*100.),roundi(d.rudder*100.),roundi(d.hull*100.)]
+			if d.flood>=.005: info+="   ·   Затоплення %d%%"%roundi(d.flood*100.)
+			draw_rect(Rect2(25,24,28+_width(info,14,true),36),Color(DARK,.86))
+			_text(39,47,info,14,GOLD,true)
+		# Walking leaves the helm. No full instrument panel follows the crew
+		# down the side deck. The wheel interaction reappears only within reach.
+		if state.get("walking",false):
+			var at_helm:bool=state.get("wheel_reach",false)
+			if at_helm or _seconds()<hint_until:
+				var keys:="LS: крок  ·  RS: огляд" if gamepad else "WASD: крок  ·  Миша: огляд"
+				var grab:="B + A" if gamepad else "E"
+				var hint:=keys+"   ·   "+(grab+": взяти штурвал" if at_helm else "До штурвала треба підійти")
+				var w:=_width(hint,15,true)
+				draw_rect(Rect2(25,size.y-65,w+28,38),Color(DARK,.75))
+				_text(39,size.y-41,hint,15,BONE,true)
+			return
 		draw_set_transform(Vector2(0, size.y), -PI * 0.5)
 		draw_texture_rect(bottom_gradient, Rect2(0, 0, 158, size.x), false)
 		draw_set_transform(Vector2.ZERO)
@@ -467,6 +495,14 @@ class InstrumentFace extends Control:
 		_row(y + 433, "mute", "M", "Звук", "Вимкнено" if state.muted else "Увімкнено")
 		_row(y + 483, "fullscreen", "F11", "Повний екран", "Увімкнено" if DisplayServer.window_get_mode() >= DisplayServer.WINDOW_MODE_FULLSCREEN else "Вимкнено")
 		_row(y + 533, "reset", "R", "Повернути початковий ракурс", "")
+		if _repair_available():
+			var repair_area:=Rect2(MARGIN,y+586,INNER,29)
+			zones["repair"]=repair_area
+			var selected:bool=ITEMS[choice]=="repair"
+			draw_rect(repair_area,Color(GOLD,.18 if selected else .07))
+			_text(MARGIN+12,y+606,"Тренування: відновити пошкоджене судно",14,GOLD,selected)
+		else:
+			zones.erase("repair")
 		if gamepad:
 			_controller_help(y)
 		else:
@@ -487,7 +523,7 @@ class InstrumentFace extends Control:
 		_text(MARGIN + 333, y + 666, "H", 16, GOLD, true)
 		_text(MARGIN + 363, y + 666, "Прилади", 16)
 		_text(MARGIN, y + 701, "J: добрати шкот  ·  K: потравити  ·  V: ручний / авто", 16, LIGHT)
-		_text(MARGIN, y + 729, "Ліва кнопка: огляд  ·  Коліщатко: масштаб", 16, LIGHT)
+		_text(MARGIN, y + 729, "ЛКМ: огляд  ·  Коліщатко: масштаб  ·  E: на палубу", 16, LIGHT)
 		_text(MARGIN, y + 757, "Натисни коліщатко на палубі, щоб вирівняти горизонт.", 15, LIGHT)
 
 	func _arrow(x: float, y: float, d: Vector2) -> void:
@@ -513,7 +549,7 @@ class InstrumentFace extends Control:
 		_arrow(left + 25, y + 734, Vector2.DOWN)
 		_arrow(left + 44, y + 734, Vector2.RIGHT)
 		_text(left + 64, y + 734, "Хвилі", 16)
-		_text(left, y + 757, "A: горизонт   ·   B + ↑/↓: добрати / потравити   ·   L3: авто/руч.", 14, LIGHT)
+		_text(left, y + 757, "A: горизонт · B+A: на палубу · B+↑/↓: шкот · L3: авто/руч.", 14, LIGHT)
 		_arrow(mid + 7, y + 734, Vector2.UP)
 		_text(mid + 37, y + 734, "Час доби", 16)
 
