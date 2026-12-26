@@ -42,8 +42,11 @@ class InstrumentFace extends Control:
 	const LIGHTING := ["Світанок", "День", "Захід сонця", "Місячна ніч"]
 	const CAMERAS := ["Зовнішня", "З носа", "Від штурвала"]
 	const QUALITY := ["Економна", "Збалансована", "Висока"]
-	const ITEMS := ["resume", "weather0", "weather1", "weather2", "light", "camera",
-		"quality", "mute", "fullscreen", "reset", "repair", "quit"]
+	const STANDARD_ITEMS := ["resume", "weather0", "weather1", "weather2", "light", "camera",
+		"quality", "mute", "fullscreen", "reset", "quit"]
+	# Only selectable, drawn items live in this model. In particular, a sound
+	# boat must not have an invisible repair selection between Reset and Quit.
+	var ITEMS: Array = STANDARD_ITEMS.duplicate()
 	const PANEL_WIDTH := 570.0
 	const MARGIN := 43.0
 	const INNER := PANEL_WIDTH - MARGIN * 2.0
@@ -160,6 +163,7 @@ class InstrumentFace extends Control:
 		if not menu and not changed and now < next_gauge_draw:
 			return
 		state = next.duplicate()
+		_sync_menu_items()
 		next_gauge_draw = now + 1.0 / 30.0
 		queue_redraw()
 
@@ -230,6 +234,20 @@ class InstrumentFace extends Control:
 		var d:Dictionary=state.get("damage",{})
 		return not d.is_empty() and (minf(d.sail,minf(d.rudder,d.hull))<.999 or d.flood>.001)
 
+	func _sync_menu_items()->void:
+		var available:=_repair_available()
+		if available==ITEMS.has("repair"):return
+		var selected:String=ITEMS[choice]
+		held=-1 # a button-down belongs to the old item set, never a different row
+		if available:
+			ITEMS.insert(ITEMS.find("quit"),"repair")
+		else:
+			ITEMS.erase("repair")
+			zones.erase("repair")
+		# After repair keep selection on the adjacent, benign Reset Camera row;
+		# never put it on Quit where repeated A/Enter might exit the game.
+		choice=ITEMS.find("reset" if selected=="repair" else selected)
+
 	func _menu_key(key: int, echo: bool, from_pad: bool) -> void:
 		match key:
 			KEY_ESCAPE:
@@ -254,8 +272,6 @@ class InstrumentFace extends Control:
 					request.emit(ITEMS[choice])
 			_:
 				return
-		if ITEMS[choice]=="repair" and not _repair_available():
-			choice=ITEMS.find("reset") if key==KEY_UP else ITEMS.find("quit")
 		get_viewport().set_input_as_handled()
 		queue_redraw()
 
@@ -495,7 +511,7 @@ class InstrumentFace extends Control:
 		_row(y + 433, "mute", "M", "Звук", "Вимкнено" if state.muted else "Увімкнено")
 		_row(y + 483, "fullscreen", "F11", "Повний екран", "Увімкнено" if DisplayServer.window_get_mode() >= DisplayServer.WINDOW_MODE_FULLSCREEN else "Вимкнено")
 		_row(y + 533, "reset", "R", "Повернути початковий ракурс", "")
-		if _repair_available():
+		if ITEMS.has("repair"):
 			var repair_area:=Rect2(MARGIN,y+586,INNER,29)
 			zones["repair"]=repair_area
 			var selected:bool=ITEMS[choice]=="repair"

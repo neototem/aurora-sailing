@@ -33,6 +33,7 @@ var hardware = preload("res://code/fittings.gd").new()
 var lamps = preload("res://code/lamps.gd").new()
 var light_mode := 0
 var quality := 2
+var preferred_quality := 2 # only an explicit quality selection persists
 var paused := false
 var muted := false
 var hidden := false
@@ -49,7 +50,6 @@ func _ready() -> void:
 		if DisplayServer.get_name()!="headless" and not ("--resolution" in flags or "-w" in flags or "--windowed" in flags or "-f" in flags or "--fullscreen" in flags):
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED)
 		read_settings()
-		if "--economy" in OS.get_cmdline_user_args(): quality=0
 	ship.name="Aurora"
 	sky.name="Atmosphere"
 	camera.name="View"
@@ -92,10 +92,25 @@ func _on_viewport_size_changed() -> void:
 		# a window resize or fullscreen change, including the planar reflection.
 		draw_world(0.)
 
+static func startup_quality(platform:String, cfg:ConfigFile, flags:PackedStringArray)->int:
+	# macOS supplies a mix of CPU/GPU identifiers and unified-memory budgets.
+	# Begin conservatively on every unsurveyed Mac, including the 8GB Neo;
+	# existing player selections override this first-launch default. Other
+	# platforms retain the previous High default. --economy is a session override.
+	var first:=0 if platform=="macOS" else 2
+	var selected:=clampi(int(cfg.get_value("display","quality",first)),0,2)
+	return 0 if "--economy" in flags else selected
+
+func choose_startup_quality(platform:String,cfg:ConfigFile,flags:PackedStringArray)->void:
+	preferred_quality=startup_quality(platform,cfg,PackedStringArray())
+	quality=startup_quality(platform,cfg,flags)
+
 func read_settings() -> void:
 	var cfg:=ConfigFile.new()
-	if cfg.load(settings_path)==OK:
-		quality=clampi(int(cfg.get_value("display","quality",2)),0,2)
+	var loaded:=cfg.load(settings_path)==OK
+	if not loaded: cfg.clear()
+	choose_startup_quality(OS.get_name(),cfg,OS.get_cmdline_user_args())
+	if loaded:
 		muted=bool(cfg.get_value("sound","muted",false))
 		if cfg.get_value("display","fullscreen",false):
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
@@ -103,7 +118,7 @@ func read_settings() -> void:
 func save_settings() -> void:
 	if testing:return
 	var cfg:=ConfigFile.new()
-	cfg.set_value("display","quality",quality)
+	cfg.set_value("display","quality",preferred_quality)
 	cfg.set_value("display","fullscreen",DisplayServer.window_get_mode()==DisplayServer.WINDOW_MODE_FULLSCREEN)
 	cfg.set_value("sound","muted",muted)
 	cfg.save(settings_path)
@@ -138,6 +153,7 @@ func action(cmd:String) -> void:
 			# Explicit practice reset only. Changing weather/quality or opening
 			# a menu must never heal the boat.
 			if not paused or damage_model==null:return
+			if minf(damage_model.sail,minf(damage_model.rudder,damage_model.hull))>=.999 and damage_model.flood<=.001:return
 			damage_model.reset()
 		"deck_walk":
 			if paused or not controls.focused:return
@@ -153,6 +169,7 @@ func action(cmd:String) -> void:
 			save_settings()
 		"quality":
 			quality=(quality+1)%3
+			preferred_quality=quality
 			apply_quality()
 			save_settings()
 		"fullscreen":
