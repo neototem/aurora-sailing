@@ -4,6 +4,8 @@ render_mode cull_disabled, fog_disabled, ambient_light_disabled, specular_disabl
 #include "res://shaders/ultimate_water_optics.gdshaderinc"
 #include "res://shaders/ultimate_marine_life.gdshaderinc"
 varying float marine_load;
+uniform vec3 water_mass; // regional value and its local x/z gradient (per metre)
+varying float water_province;
 #include "res://shaders/swell.gdshaderinc"
 
 uniform sampler3D swells : filter_linear, repeat_enable;
@@ -85,8 +87,11 @@ void vertex(){
  float analytic_weight=wake_on?.659:1.;
  offset.y+=(pressure+interference)*speed*analytic_weight;
  offset.xz*=.47+.53*smoothstep(2.,7.,beam+max(0.,abs(longitudinal)-9.));
- position+=offset;
- vec3 swell=swell_at(position.xz);
+ // The outer lattice resolves the geometric horizon, not metre-scale crests.
+ // Filter displacements before undersampled far vertices form a false skyline.
+ float resolved=1.-smoothstep(600.,2400.,dist);
+ position+=offset*resolved;
+ vec3 swell=swell_at(position.xz)*resolved;
  position.y+=swell.x;
  wave_slope=swell.yz;
  float trail=0.;
@@ -154,7 +159,12 @@ void vertex(){
  froth=vec3(trail,(pressure*1.73+.38*arm)*speed,exp(-edge*.71)*vessel*speed);
  breaking=(a.w-.5)*.973+(b.w-.5)*.88+(c.w-.5)*.38;
  float mixing=max(storm,0.65*smoothstep(0.274,2.34,intensity.x));
+ // Only the lit water body changes between offshore water masses.
+ // The 1 km bound is well beyond the range of local transmission, where haze
+ // and Fresnel already own the horizon. Never recolour sky, lamps, or foam.
+ water_province=clamp(water_mass.x+dot(water_mass.yz,clamp(r,vec2(-1000.),vec2(1000.))),-1.,1.);
  marine_load=aurora_suspended_matter_rebased(position.xz,detail_origin,mixing,max(wash.w,max(froth.x,0.35*froth.y)));
+ marine_load=clamp(marine_load+.17*water_province*(1.-.60*storm),0.,1.);
  wpos=position;
  VERTEX=position-MODEL_MATRIX[3].xyz;
 }
@@ -223,6 +233,7 @@ void fragment(){
  ocean*=mix(vec3(1.),vec3(.63,.667,.763),storm);
  ocean*=mix(vec3(1.),vec3(.108,.154,.224),night);
  ocean=aurora_water_body_lit(ocean,NoV,NoL,to_sun.y,storm,marine_load,medium,night);
+ ocean*=vec3(1.)+vec3(.055,.22,-.17)*water_province*(1.-.62*storm)*(1.-.83*night);
  vec3 reflected_sky=radiance(normalize(vec3(R.x,abs(R.y),R.z)),3.68);
  // A downward ray meets another water face, not a second inverted sky.
  // Retain broad horizon radiance in shallow troughs before self-occlusion.
