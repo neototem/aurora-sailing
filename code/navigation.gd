@@ -3,7 +3,9 @@ extends RefCounted
 ## below are (forward, starboard); wind_dir is where the air is travelling.
 const WAVE_HEIGHT = [.274, 1.0, 2.34]
 const AIR_SPEED = [3.48, 10.67, 20.6]
-const BASIS_FREQ = Vector3(3.8, 2.83, 1.94)
+# Baked design waterline A≈84.96 m², V≈116.68 m³ (tools/qa/loft_hydrostatics.gd).
+# Heave omega = sqrt(g*A/[V*(1+.20)]); added mass is an explicit assumption.
+const BASIS_FREQ = Vector3(2.44, 2.83, 1.94)
 const DAMPING = Vector3(.83, .70, .54)
 # A progressive righting arm for this ballasted displacement hull. Linear
 # metacentric stiffness dominates small heel; immersed topsides and the
@@ -31,6 +33,12 @@ const ROLL_MOMENT := 3.160096
 # determine equilibrium. A conservative coupling keeps the hull from tracking
 # every short chop as though attached to it.
 const ENTRAINMENT := Vector3(.46,.34,.22)
+# Wave-entry force per mass: 0.5*rho*Cd*effective bow area/displacement.
+# Gameplay proxy, not a tank-calibrated coefficient. See docs/wave-resistance.md.
+const ENTRY_PRESSURE_PER_M := .028 # m^-1
+const ENTRY_FADE_SPEED := 1.0 # m/s; no kick astern at rest
+const ENTRY_ACCEL_LIMIT := .45 # m/s²; saturate unresolved steep crests smoothly
+var _wave_entry_decel := 0.0 # measured this buoyancy step, used next surge step
 var previous_plane := Vector3.ZERO
 var water_velocity := Vector3.ZERO
 
@@ -90,6 +98,7 @@ func select_weather(id:int,instant := false) -> void:
 		wind = AIR_SPEED[weather]
 		storm = float(weather == 2)
 		first = true
+		_wave_entry_decel = 0.0
 
 func advance(dt:float, turn:float, sheet:float) -> void:
 	if dt <= 0.0:
@@ -155,6 +164,10 @@ func advance(dt:float, turn:float, sheet:float) -> void:
 	# drag and a smooth wave-drag rise near hull speed replace a speed target.
 	var wave_drag := maxf(0.,speed-5.0)
 	var surge_drag := .012+.0105*speed+.021*wave_drag*wave_drag
+	# Distinct from the flat-water wave-making hump above: a bow meeting
+	# oncoming crests does work even at a fixed speed. A smooth low-speed
+	# factor keeps a vertical wave impulse from reversing a stopped vessel.
+	surge_drag += _wave_entry_decel / sqrt(speed*speed+ENTRY_FADE_SPEED*ENTRY_FADE_SPEED)
 	surge_drag += .039*absf(rudder)*smoothstep(.2,3.8,speed)
 	speed = maxf(0.,(speed+dt*force.x)/(1.+dt*surge_drag))
 	_sway = (_sway+dt*force.y)/(1.+dt*(.42+.15*speed+1.18*absf(_sway)))
@@ -227,6 +240,7 @@ func buoyancy(dt:float, water:Callable) -> void:
 		motion = Vector3.ZERO
 		depth_at_stem = bow-attitude.x-BOW_ARM*sin(attitude.y)
 		impact = 0.
+		_wave_entry_decel = 0.0
 		first = false
 	if dt <= 0.:
 		return
@@ -255,6 +269,13 @@ func buoyancy(dt:float, water:Callable) -> void:
 	attitude += dt*motion
 	var immersion := bow-attitude.x-BOW_ARM*sin(attitude.y)
 	var entry_rate := (immersion-depth_at_stem)/dt
+	# The encounter is measured relative to the heaving/pitching bow, not
+	# the weather preset. Suppress pressure when the forward section is dry;
+	# count only water re-entry, never give a propulsion credit on emergence.
+	var wet := smoothstep(-1.35,-.25,immersion)
+	var entering := maxf(entry_rate,0.0)
+	var pressure_decel := ENTRY_PRESSURE_PER_M * entering * entering * wet
+	_wave_entry_decel = pressure_decel / sqrt(1.0 + (pressure_decel/ENTRY_ACCEL_LIMIT)**2)
 	impact = maxf(impact*exp(-dt*5.21),smoothstep(.57,4.36,entry_rate)*smoothstep(-.4,.7,immersion))
 	depth_at_stem = immersion
 

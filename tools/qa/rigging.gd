@@ -36,8 +36,8 @@ func run() -> void:
                     var real_tack:Vector3 = mast.boom_mesh.transform*mast.foot
                     check(real_tack.distance_to(mast.foot)<.0001,"Lift detached gooseneck")
                     check(mast.main.material.get_shader_parameter("clew").distance_to(lower)<.0001,"Lift detached sail from boom")
-                    var anchor:Vector3 = mast.mount.transform*mast.foot.lerp(lower,.805)
-                    check(mast.blocks[0].position.distance_to(anchor.lerp(mast.pad,.19))<.0001,"Sheet tackle detached")
+                    var anchor:Vector3 = mast.mount.transform*(mast.boom_mesh.transform*mast.boom_eye)
+                    check(absf(mast.blocks[0].position.distance_to(anchor)-.288)<.0001,"Sheet tackle detached")
                     var upper:Vector3=mast.gaff.transform.origin+mast.gaff.transform.basis.y*.5
                     check(upper.is_finite(), "Peak gaff endpoint invalid")
                     check(mast.lacing.instance_count==mast.bays*2+12,"Missing lacing instances")

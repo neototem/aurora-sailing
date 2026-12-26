@@ -27,7 +27,7 @@ var _hull_follow := 1.0
 
 func _ready() -> void:
 	near = 0.067
-	far = 3400.0
+	far = 80000.0 # Public ocean horizon; the ship reflection keeps its own short frustum.
 	keep_aspect = Camera3D.KEEP_HEIGHT
 	current = true
 
