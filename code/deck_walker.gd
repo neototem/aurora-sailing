@@ -11,6 +11,8 @@ const MAX_STEP_DIP:=.012 # maximum vertical eye excursion, metres
 const SUPPORT_STEP:=.72 # metres between footfalls on open, flat planks
 const FOOT_DT:=1./60.
 const GRADE_SAMPLE:=.025
+const Wash:=preload("res://code/deck_wash.gd")
+var wash:Wash
 var feet:=Vector2.ZERO
 var velocity:=Vector2.ZERO
 var eye_height:=EYE
@@ -77,6 +79,21 @@ static func footing(direction:Vector2,rise:Vector2)->float:
 	var along:=direction.dot(rise)
 	return clampf(1.-.98*maxf(along,0.)-.50*maxf(-along,0.)-.62*absf(direction.cross(rise)),.52,1.)
 
+# A wet stance changes voluntary pace, not the position of a planted sailor.
+# Average both support patches with a modest bias to the less secure one.
+func wet_caution(side:Vector2,rise:Vector2,direction:Vector2)->float:
+	if wash==null or not wash.active:return 0.
+	var spread:=side*.105
+	var left:=feet-spread
+	var right:=feet+spread
+	var a:=wash.sole_cover(left if can_stand(left) else feet)
+	var b:=wash.sole_cover(right if can_stand(right) else feet)
+	var cover:Vector2=a.max(b)*.65+a.min(b)*.35
+	var bracing:=maxf(absf(direction.dot(rise)),absf(direction.cross(rise)))
+	# Tuned gameplay envelope, not a measured boot/teak friction coefficient.
+	# Damp timber is milder than a live sheet; grade reduces grip reserve.
+	return clampf((.18*cover.x+.06*cover.y)*(1.+.52*smoothstep(.05,.42,bracing)),0.,.36)
+
 func move(dt:float,look_yaw:float,up_local:=Vector3.UP)->void:
 	if dt<=0.:return
 	var wish:=input.limit_length(1.)
@@ -88,14 +105,18 @@ func move(dt:float,look_yaw:float,up_local:=Vector3.UP)->void:
 	var direction:=local_dir.rotated(look_yaw)
 	# A side-step or a backwards step is not the same stride as walking ahead.
 	var stance:=1.-.19*absf(local_dir.x)-.28*maxf(0.,local_dir.y)
-	var traction:=footing(direction,surface_rise(feet,up_local))
+	var rise:=surface_rise(feet,up_local)
+	var traction:=footing(direction,rise)
+	var side_axis:=Vector2.RIGHT.rotated(look_yaw)
 	var count:=maxi(1,ceili(dt/FOOT_DT-.00001))
 	var h:=dt/float(count)
 	for i in count:
 		var speed:float=SQUEEZE if cell(feet)==58 else SPEED
 		var speed_cap:=speed*stance*traction
+		var caution:=wet_caution(side_axis,rise,direction)
+		speed_cap*=1.-caution
 		var target:=direction*wish.length()*speed_cap
-		velocity=velocity.move_toward(target,h*(8. if wish.is_zero_approx() else 4.8))
+		velocity=velocity.move_toward(target,h*(8. if wish.is_zero_approx() else 4.8*(1.-caution)))
 		var prev:=feet
 		var expected:=velocity*h
 		_slide(expected)
@@ -107,6 +128,7 @@ func move(dt:float,look_yaw:float,up_local:=Vector3.UP)->void:
 		var travelled:=accepted.length()
 		distance_walked+=travelled
 		var step_len:=SUPPORT_STEP*lerpf(.68,1.,speed_cap/SPEED)
+		step_len*=1.-.32*caution
 		var next_phase:=stride_phase+TAU*travelled/step_len
 		if next_phase>=TAU:
 			step_serial+=1

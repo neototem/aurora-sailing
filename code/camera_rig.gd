@@ -117,6 +117,9 @@ func _refresh_pump()->void:
 	_pump_label.show()
 
 func _ready() -> void:
+	# Reuse the ship-local rail flux already sampled for shading and Foley.
+	var line=get_parent().get("waterline")
+	if line!=null:walker.wash=line.get("deck")
 	near = 0.067
 	far = 80000.0 # Public ocean horizon; the ship reflection keeps its own short frustum.
 	keep_aspect = Camera3D.KEEP_HEIGHT
