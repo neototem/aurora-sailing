@@ -117,10 +117,14 @@ class InstrumentFace extends Control:
 			var msg := ""
 			if state.get("walking",false)!=next.get("walking",false):
 				msg = "На палубі" if next.walking else "Біля штурвала"
-			elif state.weather != next.weather:
-				msg = OCEAN[next.weather]
-			elif state.light != next.light:
-				msg = LIGHTING[next.light]
+			elif next.get("watching",false)!=state.get("watching",false):
+				msg = "" if next.get("watching",false) else "Назад до шхуни"
+			elif next.get("pilot",false)!=state.get("pilot",false):
+				msg = "Автокермо   ·   "+next.mode_text if next.pilot else next.mode_text
+			elif next.get("auto_weather",false)!=state.get("auto_weather",false) or next.get("fog",false)!=state.get("fog",false) or state.weather != next.weather:
+				msg = "Погодні фронти" if next.get("auto_weather",false) else "Морський туман" if next.get("fog",false) else OCEAN[next.weather]
+			elif state.get("dynamic",false)!=next.get("dynamic",false) or state.light!=next.light and not next.get("dynamic",false):
+				msg = "Зміна доби" if next.get("dynamic",false) else LIGHTING[next.light]
 			elif state.camera != next.camera:
 				msg = "Камера  ·  " + CAMERAS[next.camera]
 			elif state.get("horizon",false) != next.get("horizon",false):
@@ -138,7 +142,7 @@ class InstrumentFace extends Control:
 		# Button commands are discrete, not readings. Never delay a camera,
 		# weather, light, mute or quality change behind the 30Hz gauge rate.
 		if not state.is_empty():
-			for key in ["hidden","camera","light","weather","quality","muted","horizon","walking","wheel_reach"]:
+			for key in ["hidden","camera","light","weather","quality","muted","horizon","walking","wheel_reach","dynamic","auto_weather","fog","pilot","watching","subject","glimpse"]:
 				if state.get(key) != next.get(key):
 					changed = true
 					break
@@ -358,21 +362,29 @@ class InstrumentFace extends Control:
 			_text(x, y - 54 if size.x < 1540.0 else y + 19, message, 19, Color(BONE, opacity), true, 1, true)
 			return
 		var alpha := clampf((hint_until - now) * 1.4, 0.0, 1.0)
-		if alpha < 0.001:
-			return
-		if size.x < 1540.0:
-			_text(x, y - 54, "B + A  ·  На палубу     Y  ·  Камера     Start  ·  Пауза" if gamepad else "E  ·  На палубу     C  ·  Камера     Esc  ·  Пауза", 14, Color(BONE, alpha), false, 1, true)
-			return
-		var bindings := PAD_KEYS if gamepad else KEYS
-		for pair in bindings:
-			var name_str: String = pair[0]
-			_text(x, y + 18, name_str, 15, Color(BONE, alpha), false, 1, true)
-			x -= _width(name_str, 15) + 5
-			for i in range(1, pair.size()):
-				var kw := maxf(26.0, 16. + _width(pair[i], 14, true))
-				x -= kw + 4
-				_key(x, y, pair[i], alpha, kw)
-			x -= 26.0
+		var glimpse:String=state.get("glimpse","")
+		if not glimpse.is_empty():
+			var hint:="B + X" if gamepad else "F"
+			_text(x,y-39,glimpse+"     "+hint+"   Спостерігати",17,GOLD,true,1.,true)
+		elif alpha>.005:
+			var intro:="LS  Кермо     RT / LT  Вітрила     Y  Камера     Start  Пауза" if gamepad else "A / D  Кермо     W / S  Вітрила     C  Камера     E  Палуба     Esc  Пауза"
+			_text(x,y-39,intro,15,Color(BONE,alpha),false,1.,true)
+		var station:String=state.get("clock","")+"      "+str(state.get("weather_name",""))+"     "+str(roundi(state.get("pressure",1013.)))+" гПа"
+		_text(x,y-5,station,18,BONE,true,1.,true)
+		var chart_key:="Back   Карта" if gamepad else "Tab   Карта"
+		var note:="B + X   Тварини" if gamepad else "P   Автокермо      F   Тварини"
+		if state.get("pilot",false):
+			note=state.mode_text+"   %03d°"%posmod(roundi(rad_to_deg(state.ordered)),360)
+		_text(x,y+26,chart_key+"       "+note,15,GOLD if state.get("pilot",false) else LIGHT,false,1.,true)
+
+	func _viewing()->void:
+		draw_set_transform(Vector2(0, size.y), -PI * 0.5)
+		draw_texture_rect(bottom_gradient, Rect2(0, 0, 141, size.x), false)
+		draw_set_transform(Vector2.ZERO)
+		_text(43,size.y-59,state.subject,28,BONE,true,0.,true)
+		_text(43,size.y-29,"%d м від шхуни     ·     "%roundi(state.distance_m)+state.clock,16,LIGHT,false,0.,true)
+		var note:="B + Y   Далі      B + X   Назад" if gamepad else "Миша   Ракурс      G   Далі      F   Назад"
+		_text(size.x-43,size.y-41,note,16,BONE,true,1.,true)
 
 	func _helm_strip(y: float, helm: Dictionary) -> void:
 		# Place all three lines directly below their corresponding numerals.
@@ -420,6 +432,9 @@ class InstrumentFace extends Control:
 			_text(39,47,info,14,GOLD,true)
 		# Walking leaves the helm. No full instrument panel follows the crew
 		# down the side deck. The wheel interaction reappears only within reach.
+		if state.get("watching",false):
+			_viewing()
+			return
 		if state.get("walking",false):
 			var at_helm:bool=state.get("wheel_reach",false)
 			if at_helm or _seconds()<hint_until:
@@ -493,6 +508,9 @@ class InstrumentFace extends Control:
 		_text(MARGIN + 24, y + 123, "Продовжити плавання", 18, DARK, true)
 		_text(button.end.x - 21, y + 122, "B  /  Start" if gamepad else "Esc", 15, DARK, false, 1)
 		_caps(MARGIN, y + 191, "СТАН МОРЯ")
+		if not gamepad:
+			var label := "Фронти ввімкнено" if state.get("auto_weather",false) else "Морський туман" if state.get("fog",false) else "4  Фронти    5  Туман"
+			_text(PANEL_WIDTH-MARGIN,y+191,label,15,LIGHT,false,1)
 		if gamepad:
 			_key(MARGIN + INNER - 113, y + 173, "A", 1., 26, true)
 			_text(MARGIN + INNER, y + 191, "Вибрати", 15, BONE, false, 1)
@@ -500,12 +518,12 @@ class InstrumentFace extends Control:
 			var w := (INNER - 12) / 3.0
 			var zone := Rect2(MARGIN + i * (w + 6), y + 208, w, 47)
 			zones[ITEMS[i + 1]] = zone
-			var chosen: bool = state.weather == i
+			var chosen: bool = state.weather == i and not state.get("auto_weather",false) and not state.get("fog",false)
 			if chosen or choice == i + 1:
 				draw_rect(zone, Color(GOLD, 0.16 if chosen else 0.06))
 			draw_rect(zone, GOLD if choice == i + 1 else (Color(GOLD, 0.62) if chosen else EDGE), false, 1, true)
 			_text(zone.get_center().x, zone.position.y + 29, OCEAN[i], 15, GOLD if chosen else BONE, chosen, 0.5)
-		_row(y + 283, "light", "T", "Час доби", LIGHTING[state.light])
+		_row(y + 283, "light", "T", "Час доби", ("Авто    "+state.clock) if state.get("dynamic",false) else LIGHTING[state.light])
 		_row(y + 333, "camera", "C", "Камера", CAMERAS[state.camera])
 		_row(y + 383, "quality", "Q", "Графіка", QUALITY[state.quality])
 		_row(y + 433, "mute", "M", "Звук", "Вимкнено" if state.muted else "Увімкнено")
@@ -538,9 +556,9 @@ class InstrumentFace extends Control:
 		_text(MARGIN + 220, y + 666, "Вітрила", 16)
 		_text(MARGIN + 333, y + 666, "H", 16, GOLD, true)
 		_text(MARGIN + 363, y + 666, "Прилади", 16)
-		_text(MARGIN, y + 701, "J: добрати шкот  ·  K: потравити  ·  V: ручний / авто", 16, LIGHT)
-		_text(MARGIN, y + 729, "ЛКМ: огляд  ·  Коліщатко: масштаб  ·  E: на палубу", 16, LIGHT)
-		_text(MARGIN, y + 757, "Натисни коліщатко на палубі, щоб вирівняти горизонт.", 15, LIGHT)
+		_text(MARGIN, y + 701, "J / K   Шкоти     V   Режим шкотів     E   На палубу", 16, LIGHT)
+		_text(MARGIN, y + 729, "Tab   Карта     P   Автокермо     F / G   Тварини", 16, LIGHT)
+		_text(MARGIN, y + 757, "4   Фронти     5   Туман     Y   Зміна доби     Миша   Огляд", 15, LIGHT)
 
 	func _arrow(x: float, y: float, d: Vector2) -> void:
 		var tip := Vector2(x, y - 5) + d * 6

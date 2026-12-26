@@ -13,6 +13,10 @@ var damage_model
 var damage_visual:=false
 var nav = preload("res://code/navigation.gd").new()
 var sun_clock = preload("res://code/passage/daylight.gd").new()
+var wildlife=preload("res://code/passage/wildlife.gd").new()
+var logbook=preload("res://code/passage/logbook.gd").new()
+var chart=preload("res://code/passage/chart.gd").new()
+var pilot=preload("res://code/passage/pilot.gd").new()
 var water = preload("res://code/ocean.gd").new()
 var marine = preload("res://code/marine_life.gd").new()
 var flora = preload("res://code/marine_flora.gd").new()
@@ -79,6 +83,13 @@ func _ready() -> void:
 	ship.add_child(preload("res://art/carvings.glb").instantiate())
 	sound.ship=ship
 	add_child(sound)
+	wildlife.name="LivingSea"
+	add_child(wildlife)
+	wildlife.setup(water,dolphins,seabirds,marine,sun_clock,sound.mix_bus)
+	wildlife.surface.mute(muted)
+	ui.add_child(chart)
+	chart.setup(nav,pilot,logbook,wildlife,sun_clock)
+	logbook.sample(nav)
 	damage_model=nav.get("damage")
 	damage_visual=damage_model!=null and ship.has_method("apply_damage")
 	authored_sun_angle = sky.sun.light_angular_distance
@@ -90,6 +101,7 @@ func _ready() -> void:
 	get_viewport().size_changed.connect(_on_viewport_size_changed, CONNECT_DEFERRED)
 
 func start_live()->void:
+	wildlife.enabled=true
 	nav.climate.currents=true
 	nav.climate.set_automatic(true)
 	sun_clock.set_clock(true)
@@ -150,6 +162,7 @@ func _refresh_reflection_activity() -> void:
 	_sync_reflection_activity()
 
 func action(cmd:String) -> void:
+	if cmd in ["camera","reset","deck_walk"]:wildlife.stop()
 	match cmd:
 		"resume": paused=false
 		"pause": paused=not paused
@@ -159,6 +172,18 @@ func action(cmd:String) -> void:
 			return
 		"camera": camera.choose((camera.view+1)%3)
 		"reset": camera.choose(0)
+		"chart":
+			if paused:return
+			if chart.visible:chart.close()
+			else:chart.open(controls.device if ui._face.gamepad else -1)
+			if camera.walking:camera.set_walk_capture(not chart.visible)
+		"pilot":
+			if not paused:pilot.toggle(nav)
+		"observe","species":
+			if not paused:
+				if camera.walking:camera.choose(0)
+				if cmd=="observe":wildlife.toggle()
+				else:wildlife.next()
 		"repair":
 			# Explicit practice reset only. Changing weather/quality or opening
 			# a menu must never heal the boat.
@@ -203,6 +228,7 @@ func action(cmd:String) -> void:
 				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 			save_settings()
 		"hide": hidden=not hidden
+	wildlife.surface.mute(muted or paused)
 	if cmd in ["pause","resume"] and camera.walking:
 		camera.set_walk_capture(not paused)
 	camera.dragging=false
@@ -211,6 +237,17 @@ func action(cmd:String) -> void:
 	instruments()
 
 func _input(event:InputEvent) -> void:
+	if chart.visible:
+		var cmd:String=chart.handle(event)
+		if not cmd.is_empty():action(cmd)
+		get_viewport().set_input_as_handled()
+		return
+	if not paused and event is InputEventJoypadButton and event.pressed and event.button_index==JOY_BUTTON_BACK:
+		controls.device=event.device
+		chart.open(event.device)
+		if camera.walking:camera.set_walk_capture(false)
+		get_viewport().set_input_as_handled()
+		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		# Leave system shortcuts (e.g. Command-Q/H/M) to the OS.
 		if event.meta_pressed:return
@@ -222,6 +259,10 @@ func _input(event:InputEvent) -> void:
 				KEY_E:
 					if not event.ctrl_pressed and not event.alt_pressed: action("deck_walk")
 				KEY_C: action("camera")
+				KEY_F: action("observe")
+				KEY_TAB: action("chart")
+				KEY_G: action("species")
+				KEY_P: action("pilot")
 				KEY_T: action("light")
 				KEY_Y: action("clock")
 				KEY_R: action("reset")
@@ -236,12 +277,15 @@ func _input(event:InputEvent) -> void:
 				KEY_4,KEY_KP_4: action("weather3")
 				KEY_5,KEY_KP_5: action("weather4")
 	elif not paused and (event is InputEventMouse or event is InputEventMagnifyGesture):
-		camera.mouse(event)
+		if wildlife.watching:wildlife.mouse(event)
+		else:camera.mouse(event)
 
 func drive(dt:float,turn:float,hoist:float,ease:float = 0.) -> void:
 	step_timer+=dt
 	while step_timer>=FIXED-.00000001:
-		nav.advance(FIXED,turn,hoist,ease)
+		var rudder:float=pilot.steer(nav,FIXED,turn)
+		var halyard:float=pilot.reef(nav,hoist)
+		nav.advance(FIXED,rudder,halyard,ease)
 		sun_clock.advance(FIXED)
 		if sun_clock.running:light_mode=sun_clock.current_mode
 		if nav.climate.currents:
@@ -253,6 +297,7 @@ func drive(dt:float,turn:float,hoist:float,ease:float = 0.) -> void:
 		water.advance(nav.time,nav.sea)
 		nav.buoyancy(FIXED,water.surface)
 		if damage_model!=null: damage_model.step(nav,FIXED)
+		logbook.sample(nav)
 		step_timer-=FIXED
 	draw_world(dt)
 
@@ -274,6 +319,7 @@ func draw_world(dt:float) -> void:
 		water.lamp_positions(ship.transform)
 	waterline.update(ship,water,nav,sun_clock.sun_fraction*(1.-nav.storm)*(1.-.82*nav.climate.fog),quality)
 	camera.place(dt,ship,nav,water.surface)
+	wildlife.step(dt,nav,camera,sun_clock.night,quality)
 	wake.simulate(nav.time,nav.pos,nav.fwd,nav.speed,nav.impact,nav.yaw_rate,quality)
 	water.update_view(camera,nav.pos,nav.fwd,nav.speed)
 	marine.step(nav,water,camera,quality)
@@ -290,18 +336,25 @@ func instruments() -> void:
 	if damage_model!=null:
 		condition={"sail":damage_model.sail,"hull":damage_model.hull,"rudder":damage_model.rudder,
 			"flood":damage_model.flood,"stage":damage_model.worst_stage()}
-	ui.display_state({"damage":condition,"heading":nav.heading,"speed":nav.speed,"wind_dir":nav.wind_dir,
+	ui.display_state({"clock":sun_clock.clock_text(),"dynamic":sun_clock.running,
+		"auto_weather":nav.climate.auto_weather,"fog":nav.climate.sea_fog,"weather_name":nav.climate.description(),
+		"pilot":pilot.active,"mode_text":pilot.description(),"ordered":pilot.ordered,"pressure":nav.climate.pressure,
+		"subject":wildlife.subject_name(),"distance_m":wildlife.range_m,"watching":wildlife.watching,
+		"glimpse":wildlife.alert if wildlife.alert_until>wildlife.elapsed else "",
+		"damage":condition,"heading":nav.heading,"speed":nav.speed,"wind_dir":nav.wind_dir,
 		"wind":nav.wind,"helm":nav.helm_readings(),"trim":nav.trim,"miles":nav.miles,"weather":nav.weather,
 		"light":light_mode,"camera":camera.view,"horizon":camera.level_horizon,"paused":paused,"muted":muted,
 		"hidden":hidden,"quality":quality,"walking":camera.walking,"wheel_reach":camera.helm_reach()})
 
 func _process(dt:float) -> void:
 	dt=minf(.16667,dt)
-	var pad:Vector2=controls.sample(dt,paused,camera)
+	var pad:Vector2=controls.sample(dt,paused or chart.visible,camera)
 	if not paused:
 		var turn:=float(Input.is_physical_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT))-float(Input.is_physical_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
 		var hoist:=float(Input.is_physical_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP))-float(Input.is_physical_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN))
-		if camera.walking:
+		if chart.visible:
+			drive(dt,0.,0.,0.)
+		elif camera.walking:
 			# An unattended wheel returns amidships; walking is not remote steering.
 			camera.walker.input=controls.walk_input()
 			drive(dt,0.,0.,0.)
@@ -332,6 +385,7 @@ func recenter() -> void:
 	flora.translate_domain(shift)
 	seabirds.translate_domain(shift)
 	dolphins.translate_domain(shift)
+	wildlife.translate_domain(shift)
 	spray.translate_domain(shift)
 	wake.translate_domain(shift)
 

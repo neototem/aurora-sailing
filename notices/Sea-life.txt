@@ -1,0 +1,14 @@
+Aurora / Living Sea
+
+Bottlenose dolphin, wandering albatross and humpback whale
+Original models and rigging created for this project. Authoring scenes,
+generators and verification scripts in tools/dolphins, tools/birds and
+tools/whale. They are excluded from the player build.
+
+Wildlife audio in art/audio/fauna
+breath.wav, breach.wav, splash.wav, call.wav
+Original sound effects generated with OpenAI Sound. Selected takes were
+trimmed to the event attacks, high-pass filtered, faded, normalized and
+mixed down to mono at 48 kHz for spatial playback. These are designed
+effects rather than scientific species recordings. The field recordings
+listed in art/audio/CREDITS.txt retain their own source credits.

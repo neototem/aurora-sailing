@@ -52,6 +52,10 @@ func _unhandled_input(e: InputEvent) -> void:
 	if e.button_index in [JOY_BUTTON_DPAD_UP,JOY_BUTTON_DPAD_DOWN] and Input.is_joy_button_pressed(e.device,JOY_BUTTON_B):
 		get_viewport().set_input_as_handled()
 		return
+	if e.button_index in [JOY_BUTTON_X,JOY_BUTTON_Y] and Input.is_joy_button_pressed(e.device,JOY_BUTTON_B):
+		get_viewport().set_input_as_handled()
+		command.emit("observe" if e.button_index==JOY_BUTTON_X else "species")
+		return
 	if e.button_index==JOY_BUTTON_A and Input.is_joy_button_pressed(e.device,JOY_BUTTON_B):
 		get_viewport().set_input_as_handled()
 		command.emit("deck_walk")

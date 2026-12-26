@@ -3,6 +3,8 @@ render_mode cull_disabled, fog_disabled, ambient_light_disabled, specular_disabl
 #include "res://shaders/atmosphere.gdshaderinc"
 #include "res://shaders/ultimate_water_optics.gdshaderinc"
 #include "res://shaders/ultimate_marine_life.gdshaderinc"
+#include "res://shaders/passage/transmission.gdshaderinc"
+#include "res://shaders/passage/disturbance.gdshaderinc"
 varying vec2 offshore_parcel; // suspended loading, regional optical response
 uniform vec3 offshore_optical_gradient; // regional value and its local x/z gradient (per metre)
 #include "res://shaders/swell.gdshaderinc"
@@ -217,6 +219,8 @@ void fragment(){
  // Preserve normals on the rare, very steep crest.
  float slope_scale=1.303-clamp(breaking,-.185,.319)*1.26;
  slopes+=(wave_slope+wash.xy)*slope_scale;
+ vec3 fauna_fx=ripple_field(wpos.xz,texA.w,texB.b);
+ slopes+=fauna_fx.xy;
  vec3 N=normalize(vec3(-slopes.x,slope_scale,-slopes.y));
  float flatten=.88*smoothstep(145.,1800.,dist);
  N=normalize(mix(N,vec3(0.,1.,0.),flatten));
@@ -275,6 +279,7 @@ void fragment(){
 
  env*=vec3(.647,.798,.935)*mix(.684,1.,abs(R.y));
  ocean=marine_transmission_conditions(ocean,wpos,N,eye,storm,offshore_parcel.x,night);
+ ocean=fauna_transmission(ocean,wpos,N,eye,offshore_parcel.x,.6*texA.b+.4*texB.g);
  vec3 color=mix(ocean,env,fresnel)+vec3(.004,.009,.015)*scatter;
  color*=(1.-occlusion)*(1.-.156*veil);
  // Sun glitter with a narrow core and broad lobe.
@@ -338,7 +343,7 @@ void fragment(){
   churn=fresh;
   bow*=.832;
  }
- float turbulence=clamp(max(max(churn,bow),cap),0.,1.342);
+ float turbulence=clamp(max(max(churn,bow),max(cap,fauna_fx.z)),0.,1.342);
  float lace=.52*film.z+.31*cells.z+.17*texB.z;
  float density=turbulence+.53*(patch-.5)+.28*(lace-.5);
  // Concentration defines where the breaker is, not a binary white decal.
@@ -353,7 +358,7 @@ void fragment(){
  float bubbles=crest_cover*(.12+.85*bubble_film);
  bubbles*=1.-smoothstep(93.,422.,dist);
  // Dark water remains visible through the older, submerged aerated sheet.
- float bed=max(max(max(.71*froth.x,bow),cap),wash.w*.88);
+ float bed=max(max(max(.71*froth.x,bow),cap),max(wash.w*.88,fauna_fx.z));
  float foam_bed=smoothstep(.19,1.08,bed+.21*(patch-.5))*medium;
  vec3 milk=mix(vec3(.031,.172,.183),vec3(.051,.112,.139),storm);
  milk*=mix(vec3(1.),vec3(.076,.125,.186),night);
