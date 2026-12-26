@@ -201,9 +201,13 @@ func action(cmd:String) -> void:
 			if not paused:pilot.toggle(nav)
 		"observe","species":
 			if not paused:
-				if camera.walking:camera.choose(0)
+				var previous:=bool(wildlife.watching)
 				if cmd=="observe":wildlife.toggle()
 				else:wildlife.next()
+				if wildlife.watching:
+					if camera.walking:camera.choose(0)
+				elif not previous:
+					ui.status("Поруч поки немає тварин")
 		"repair":
 			# Explicit practice reset only. Changing weather/quality or opening
 			# a menu must never heal the boat.
@@ -370,7 +374,7 @@ func instruments() -> void:
 
 func _process(dt:float) -> void:
 	dt=minf(.16667,dt)
-	var pad:Vector2=controls.sample(dt,paused or chart.visible,camera)
+	var pad:Vector2=controls.sample(dt,paused or chart.visible,camera,wildlife)
 	if not paused:
 		var turn:=float(Input.is_physical_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT))-float(Input.is_physical_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
 		var hoist:=float(Input.is_physical_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP))-float(Input.is_physical_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN))

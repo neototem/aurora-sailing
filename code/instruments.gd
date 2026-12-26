@@ -14,6 +14,11 @@ func _ready() -> void:
 	_face.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_face.request.connect(func(key: String) -> void: command.emit(key))
 
+func status(text:String)->void:
+	_face.message=text
+	_face.message_at=_face._seconds()
+	_face.queue_redraw()
+
 func display_state(state: Dictionary) -> void:
 	_face.display(state)
 
@@ -383,7 +388,7 @@ class InstrumentFace extends Control:
 		draw_set_transform(Vector2.ZERO)
 		_text(43,size.y-59,state.subject,28,BONE,true,0.,true)
 		_text(43,size.y-29,"%d м від шхуни     ·     "%roundi(state.distance_m)+state.clock,16,LIGHT,false,0.,true)
-		var note:="B + Y   Далі      B + X   Назад" if gamepad else "Миша   Ракурс      G   Далі      F   Назад"
+		var note:="RS   Ракурс      LB / RB   Масштаб      B + Y   Далі      B + X   Назад" if gamepad else "Миша   Ракурс      G   Далі      F   Назад"
 		_text(size.x-43,size.y-41,note,16,BONE,true,1.,true)
 
 	func _helm_strip(y: float, helm: Dictionary) -> void:

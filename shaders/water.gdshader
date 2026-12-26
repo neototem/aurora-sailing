@@ -5,6 +5,7 @@ render_mode cull_disabled, fog_disabled, ambient_light_disabled, specular_disabl
 #include "res://shaders/ultimate_marine_life.gdshaderinc"
 #include "res://shaders/passage/transmission.gdshaderinc"
 #include "res://shaders/passage/disturbance.gdshaderinc"
+#include "res://shaders/passage/rain.gdshaderinc"
 varying vec2 offshore_parcel; // suspended loading, regional optical response
 uniform vec3 offshore_optical_gradient; // regional value and its local x/z gradient (per metre)
 #include "res://shaders/swell.gdshaderinc"
@@ -216,6 +217,7 @@ void fragment(){
  vec4 texB=texture(detail,world_detail.yx*.427+vec2(.088,-.013)*clock);
  float wind_noise=(.63+texA.w*.49)*(.39+intensity.z*.61);
  slopes+=(texA.xy-.5+(texB.yx-.5)*.67)*.186*small*wind_noise*slick;
+ if(use_mirror) slopes+=rain_slopes(world_detail,clock,footprint);
  // Preserve normals on the rare, very steep crest.
  float slope_scale=1.303-clamp(breaking,-.185,.319)*1.26;
  slopes+=(wave_slope+wash.xy)*slope_scale;
@@ -301,6 +303,7 @@ void fragment(){
  // this pixel. Unresolved wavelets broaden the sun path instead of blinking.
  vec3 dx=dFdx(N), dy=dFdy(N);
  float variance=min(.009,.35*(dot(dx,dx)+dot(dy,dy)));
+ variance+=.00047*precipitation_rate*smoothstep(.004,.026,footprint);
  float distribution;
  if(spectral_glitter){
   // Transfer lost spectral variance into the glint; no extra texture reads.

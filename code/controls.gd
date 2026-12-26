@@ -93,7 +93,7 @@ func _response(strength: float, deadzone: float) -> float:
 	var u := clampf((strength - deadzone) / (.97 - deadzone), 0., 1.)
 	return u * (.61 + .39 * u)
 
-func sample(dt: float, paused: bool, camera) -> Vector2:
+func sample(dt: float, paused: bool, camera, observer=null) -> Vector2:
 	if device < 0 or not focused or paused:
 		return Vector2.ZERO
 	var wheel := _axis(JOY_AXIS_LEFT_X)
@@ -103,14 +103,17 @@ func sample(dt: float, paused: bool, camera) -> Vector2:
 	# Radial response retains the feel of diagonal camera movements.
 	var look := Vector2(_axis(JOY_AXIS_RIGHT_X), _axis(JOY_AXIS_RIGHT_Y))
 	var amount := _response(look.length(), .18)
+	var out := Input.is_joy_button_pressed(device, JOY_BUTTON_LEFT_SHOULDER)
+	var toward := Input.is_joy_button_pressed(device, JOY_BUTTON_RIGHT_SHOULDER)
+	if observer!=null and observer.watching:
+		observer.pad_look(dt,look.normalized()*amount,float(out)-float(toward))
+		return Vector2(steering,raise_sail-lower_sail)
 	if amount > 0.:
 		var horizon: bool = camera.view == 0
 		var delta := look.normalized() * amount * dt * minf(1., camera.zoom)
 		camera.orbit = wrapf(camera.orbit + delta.x * (1.87 if horizon else 2.27), -PI, PI)
 		camera.tilt = clampf(camera.tilt + delta.y * (1.19 if horizon else -1.55),
 			-.335 if horizon else -1.14, 1.354)
-	var out := Input.is_joy_button_pressed(device, JOY_BUTTON_LEFT_SHOULDER)
-	var toward := Input.is_joy_button_pressed(device, JOY_BUTTON_RIGHT_SHOULDER)
 	if out != toward:
 		camera.dolly((7.8 if out else -7.8) * dt)
 	return Vector2(steering, raise_sail - lower_sail)

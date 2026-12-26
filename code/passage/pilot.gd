@@ -120,8 +120,15 @@ func _aim(nav,dt:float)->void:
 	var requested:=wrapf(_bearing-_lee-headwind,-PI,PI)
 	var last:float=nav.time-_last_switch
 	var off:=absf(requested)
+	# In a light breeze a long turn loses steerage. Sail closer to the
+	# wind for better VMG against the current and hold each board longer.
+	# This changes the requested bearing only, never the physical forces.
+	var breeze:=1.-smoothstep(4.25,8.4,nav.wind)
+	var tack_angle:=lerpf(CLOSE_HAULED,deg_to_rad(44.),breeze)
+	var enter:=lerpf(ENTER_TACK,deg_to_rad(39.),breeze)
+	var leave:=lerpf(EXIT_TACK,deg_to_rad(50.),breeze)
 	var new_tack:=false
-	if not tacking and off<ENTER_TACK:
+	if not tacking and off<enter:
 		tacking=true
 		var tack_now:=wrapf(float(nav.heading)-headwind,-PI,PI)
 		# When nearly head-to-wind continue an existing turn, instead
@@ -130,14 +137,14 @@ func _aim(nav,dt:float)->void:
 		if absf(tack_now)<.15 and absf(nav.yaw_rate)>.04:
 			tack=1 if nav.yaw_rate>0. else -1
 		new_tack=true
-	elif tacking and off>EXIT_TACK and last>5.:
+	elif tacking and off>leave and last>5.:
 		tacking=false
 		tack=0
 	elif tacking:
 		# Aim for the opposite layline at short range. At sea use
 		# longer boards with hysteresis, rather than hunt each gust.
 		var side:=requested*float(tack)
-		var limit:=lerpf(.59,.26,smoothstep(150.,800.,_mark_distance))
+		var limit:=lerpf(lerpf(.59,deg_to_rad(42.),breeze),.26,smoothstep(150.,800.,_mark_distance))
 		limit=minf(limit,atan2(330.,maxf(100.,_mark_distance)))
 		var hold:=clampf(_mark_distance/14.,9.,32.)
 		if side < -limit and last>hold and (nav.speed>1.4 or last>hold+10.):
@@ -147,7 +154,7 @@ func _aim(nav,dt:float)->void:
 		_last_switch=nav.time
 		_integral*=.15
 		_committed=false
-	ordered=fposmod(headwind+float(tack)*CLOSE_HAULED if tacking else _bearing-_lee,TAU)
+	ordered=fposmod(headwind+float(tack)*tack_angle if tacking else _bearing-_lee,TAU)
 
 func steer(nav,dt:float,manual:float)->float:
 	if not active:return manual

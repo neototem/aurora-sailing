@@ -186,6 +186,12 @@ func next()->void:
 func subject_name()->String:
 	return NAMES[_id] if _id>=0 else ""
 
+func pad_look(dt:float,stick:Vector2,lens:float)->void:
+	if not watching:return
+	_yaw=wrapf(_yaw-stick.x*dt*1.89*minf(1.,_zoom),-PI,PI)
+	_tilt=clampf(_tilt+stick.y*dt*1.22*minf(1.,_zoom),-.34,1.17)
+	_zoom=clampf(_zoom*exp(.85*lens*dt),.47,1.85)
+
 func mouse(e:InputEvent)->void:
 	if not watching:return
 	if e is InputEventMouseButton:

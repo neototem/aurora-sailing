@@ -128,6 +128,7 @@ func apply(sky,water:ShaderMaterial,mode:int,nav,flash:float,azimuth:float)->voi
 	var mat_changed:bool=_last_material!=sky.sky_material
 	var update:bool=_last_time<0. or absf(t-_last_time)>.049 or mat_changed or changed or old_weather!=sky.previous_weather
 	if update:
+		water.set_shader_parameter("precipitation_rate",clampf(c.rain,0.,1.))
 		if running:
 			_solar(sky,water,covered)
 		elif changed or mat_changed:
