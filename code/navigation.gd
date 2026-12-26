@@ -38,6 +38,7 @@ const ENTRAINMENT := Vector3(.46,.34,.22)
 const ENTRY_PRESSURE_PER_M := .028 # m^-1
 const ENTRY_FADE_SPEED := 1.0 # m/s; no kick astern at rest
 const ENTRY_ACCEL_LIMIT := .45 # m/s²; saturate unresolved steep crests smoothly
+var damage = preload("res://code/ship_damage.gd").new()
 var _wave_entry_decel := 0.0 # measured this buoyancy step, used next surge step
 var previous_plane := Vector3.ZERO
 var water_velocity := Vector3.ZERO
@@ -226,7 +227,9 @@ func advance(dt:float, turn:float, hoist:float, ease:float = 0.) -> void:
 	drag = lerpf(.045,drag,.25+.75*_cloth_load)
 	# Rolled rig presents less lateral sail area to the horizontal wind.
 	var heel_projection := lerpf(1.,cos(attitude.z),absf(unit.y))
-	var pressure := .0053*apparent_speed*apparent_speed*exposed*clampf(heel_projection,0.,1.)
+	damage.sample_rig(exposed,apparent_speed,incidence,_cloth_load,attitude.z)
+	# Torn canvas reduces the loaded area, not the apparent wind or bare-pole drag.
+	var pressure := .0053*apparent_speed*apparent_speed*exposed*clampf(heel_projection,0.,1.)*float(damage.drive_factor())
 	var force := (Vector2(unit.y,-unit.x)*lift + unit*drag)*pressure
 	# Small bare-pole windage remains when the player strikes the sail.
 	var windage := hull_flow*(.00024*hull_flow.length())
@@ -244,9 +247,13 @@ func advance(dt:float, turn:float, hoist:float, ease:float = 0.) -> void:
 	# oncoming crests does work even at a fixed speed. A smooth low-speed
 	# factor keeps a vertical wave impulse from reversing a stopped vessel.
 	surge_drag += _wave_entry_decel / sqrt(speed*speed+ENTRY_FADE_SPEED*ENTRY_FADE_SPEED)
-	surge_drag += .039*absf(rudder)*smoothstep(.2,3.8,speed)
-	speed = maxf(0.,(speed+dt*force.x)/(1.+dt*surge_drag))
-	_sway = (_sway+dt*force.y)/(1.+dt*(.42+.15*speed+1.18*absf(_sway)))
+	var rudder_condition:float = damage.steering_factor()
+	surge_drag += .039*absf(rudder)*smoothstep(.2,3.8,speed)*rudder_condition
+	# Extra floodwater changes acceleration under sail AND under the same water
+	# drag. This is a lumped surge/sway mass, not an artificial speed ceiling.
+	var inertial_step:float = dt*damage.mass_factor()
+	speed = maxf(0.,(speed+inertial_step*force.x)/(1.+inertial_step*surge_drag))
+	_sway = (_sway+inertial_step*force.y)/(1.+inertial_step*(.42+.15*speed+1.18*absf(_sway)))
 
 	# Authority follows water flow at the rudder, not a fixed turn rate. A
 	# weak wind assist under canvas keeps slow-speed tacks recoverable.
@@ -257,7 +264,7 @@ func advance(dt:float, turn:float, hoist:float, ease:float = 0.) -> void:
 	# Rate still goes to zero with through-water velocity (apart from
 	# the existing small rig assist), so the rudder cannot spin in place.
 	var rudder_rate := .047*speed*lerpf(.53,1.,steerage)
-	var commanded_yaw := rudder*(rudder_rate+wind_assist)
+	var commanded_yaw := rudder*(rudder_rate+wind_assist)*rudder_condition
 	var weather_helm := -.018*clampf(force.y,-1.,1.)*steerage
 	yaw_rate = lerpf(yaw_rate,commanded_yaw+weather_helm,1.-exp(-dt*(.72+.19*speed)))
 	var yaw_step := yaw_rate*dt
@@ -308,7 +315,9 @@ func buoyancy(dt:float, water:Callable) -> void:
 	var plane := Vector3(surface_height-CENTRE_OF_FLOTATION*slope,pitch,roll)
 	var turn_heel := atan(speed*yaw_rate/9.81)
 	var roll_load := roll + _heel + turn_heel
-	var level := Vector3(plane.x,plane.y,roll_load)
+	# A symmetric flooded compartment shifts the heave equilibrium, NOT the
+	# water observation. Motion is still integrated; no teleport or forced list.
+	var level := Vector3(plane.x+float(damage.draft_offset()),plane.y,roll_load)
 	if first:
 		previous_plane = plane
 		water_velocity = Vector3.ZERO
@@ -350,6 +359,7 @@ func buoyancy(dt:float, water:Callable) -> void:
 	# count only water re-entry, never give a propulsion credit on emergence.
 	var wet := smoothstep(-1.35,-.25,immersion)
 	var entering := maxf(entry_rate,0.0)
+	damage.sample_entry(entering,wet,immersion)
 	var pressure_decel := ENTRY_PRESSURE_PER_M * entering * entering * wet
 	_wave_entry_decel = pressure_decel / sqrt(1.0 + (pressure_decel/ENTRY_ACCEL_LIMIT)**2)
 	impact = maxf(impact*exp(-dt*5.21),smoothstep(.57,4.36,entry_rate)*smoothstep(-.4,.7,immersion))
