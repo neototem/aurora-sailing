@@ -383,7 +383,7 @@ func _process(dt:float) -> void:
 		elif camera.walking:
 			# An unattended wheel returns amidships; walking is not remote steering.
 			camera.walker.input=controls.walk_input()
-			drive(dt,0.,0.,0.)
+			drive(dt,0.,0.,camera.sheet_ease(controls))
 		else:
 			drive(dt,turn if turn!=0. else pad.x,hoist if hoist!=0. else pad.y,controls.sheet_input(paused))
 	if paused and reflection_settle_frames > 0:

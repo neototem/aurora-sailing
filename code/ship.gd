@@ -132,6 +132,7 @@ class Jib:
     var cord:=PackedVector3Array()
     var old_cord:=PackedVector3Array()
     var lengths:=PackedFloat32Array()
+    var previous_floor:=PackedFloat64Array()
     var last_t:=-1.
     var credit:=0.
     var stowed:=false
@@ -834,6 +835,7 @@ func _prepare_loose(j:Jib) -> void:
     j.cord.resize(SHEET_HALVES*2+1)
     j.old_cord.resize(j.cord.size())
     j.lengths.resize(j.cord.size()-1)
+    j.previous_floor.resize(j.cord.size())
 
 func _drop_clew(j:Jib,t:float,i:int) -> void:
     _prepare_loose(j)
@@ -866,40 +868,52 @@ func _foredeck_top(p:Vector3)->float:
     return FOREDECK.BASE+(b-1)*FOREDECK.QUANT if b>0 else -100.
 
 func _loose_step(j:Jib,down:Vector3) -> void:
-    var end:=j.cord.size()-1
+    # Keep the hot iterative solver on typed local buffers. No change to
+    # fixed step, visitation order, or segment/contact corrections.
+    var cord:=j.cord
+    var old_cord:=j.old_cord
+    var lengths:=j.lengths
+    var previous_floor:=j.previous_floor
+    var end:=cord.size()-1
+    var gravity_step:=down*(9.81*SHEET_STEP*SHEET_STEP)
     for n in range(1,end):
-        var p:=j.cord[n];var prev:=j.old_cord[n];j.old_cord[n]=p
+        var p:=cord[n];var prev:=old_cord[n];old_cord[n]=p
         # Damped in air, more traction at wood contact. Time is simulation
         # time (never render delta), so scene pause cannot uncoil a sheet.
-        var on_deck:=absf(p.y-_foredeck_top(p)-SHEET_RADIUS_JIB)<.037
+        # The old position is immutable during all ten constraint sweeps.
+        var deck:=_foredeck_top(p)
+        previous_floor[n]=deck+SHEET_RADIUS_JIB
+        var on_deck:=absf(p.y-deck-SHEET_RADIUS_JIB)<.037
         var drag:=.74 if on_deck else .994
-        j.cord[n]=p+(p-prev)*drag+down*(9.81*SHEET_STEP*SHEET_STEP)
+        cord[n]=p+(p-prev)*drag+gravity_step
     # Alternating over-relaxation keeps segment elongation bounded without
     # building rope joints, rigid bodies, or sub-stepping the whole scene.
     for rep in 10:
+        var forward:=rep%2==0
         for step in end:
-            var a:=step if rep%2==0 else end-1-step
+            var a:=step if forward else end-1-step
             var b:=a+1
-            var d:=j.cord[b]-j.cord[a]
+            var left:=cord[a];var right:=cord[b]
+            var d:=right-left
             var length:=maxf(.00001,d.length())
             var wa:=0. if a==0 else (.33 if a==SHEET_HALVES else 1.)
             var wb:=0. if b==end else (.33 if b==SHEET_HALVES else 1.)
-            var c:=d*(1.34*(length-j.lengths[a])/(length*(wa+wb)))
-            if a>0:j.cord[a]+=c*wa
-            if b<end:j.cord[b]-=c*wb
+            var c:=d*(1.34*(length-lengths[a])/(length*(wa+wb)))
+            if a>0:cord[a]=left+c*wa
+            if b<end:cord[b]=right-c*wb
         for n in range(1,end):
-            var p:=j.cord[n]
+            var p:=cord[n]
             var floor_y:=_foredeck_top(p)+SHEET_RADIUS_JIB
             if p.y>=floor_y:continue
             # Catches deck, forehatch, cap rail and windlass from their real
             # triangle-top field. Don't jump onto a higher rail from below.
-            var old:=j.old_cord[n]
-            var old_top:=_foredeck_top(old)+SHEET_RADIUS_JIB
+            var old:=old_cord[n]
+            var old_top:=previous_floor[n]
             if old.y<floor_y-.09 and old_top<floor_y-.10:
                 p.x=old.x;p.z=old.z;p.y=maxf(p.y,old_top)
             else:
                 p.y=floor_y
-            j.cord[n]=p
+            cord[n]=p
 
 func _draw_loose(j:Jib,t:float,i:int) -> void:
     if j.last_t<0.:_drop_clew(j,t,i)
