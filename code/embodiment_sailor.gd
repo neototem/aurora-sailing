@@ -7,6 +7,7 @@ const WIDTH:=.101
 const THIGH:=.41594
 const SHIN:=.38143
 var helm_hands=preload("res://code/unified_helm_grip.gd").new()
+var pump_hands=preload("res://code/deckwork_pump_grip.gd").new()
 var mesh_root:Node3D
 var skeleton:Skeleton3D
 var skin_mesh:MeshInstance3D
@@ -22,6 +23,7 @@ var reset_stance:=true
 var distance:=0.
 var station_id:=-1
 func conceal()->void:
+	pump_hands.conceal()
 	helm_hands.conceal()
 	_hide_suit()
 func _hide_suit()->void:
@@ -54,6 +56,10 @@ func pose(cam:Camera3D,ship:Node3D,w,eye:Vector3,yaw:float,dt:float,walking:bool
 		conceal();return
 	if station==2 and not walking:helm_hands.pose(cam,ship,eye,dt)
 	else:helm_hands.conceal()
+	if walking:pump_hands.pose(cam,ship,eye)
+	else:pump_hands.conceal()
+	# At work the feet face the brake, independently of free head look.
+	if pump_hands.contact[0] or pump_hands.contact[1]:yaw=PI
 	# Both the largest ordinary FoV and deck-relative head angle leave the
 	# lower suit out of frame near the horizon. No invisible skinning.
 	if (-cam.global_basis.z).dot(ship.global_basis.y)>-.20:
