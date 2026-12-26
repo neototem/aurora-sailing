@@ -24,6 +24,7 @@ var pump_brake:MeshInstance3D
 var pump_link:MeshInstance3D
 var pump_spear:MeshInstance3D
 var _bilge_last_phase := -1.
+var station_foley # No observer, mixer bus or voices needed for an untouched vessel.
 
 # Leave the normal ship mesh and its material bindings completely alone until
 # the first actual leak. Only one 1104-triangle finish is replaced; no copy
@@ -415,7 +416,15 @@ func _haul_apron(fraction:float) -> void:
 
 func apply_damage(state) -> void:
     var hauled=state.get("mat_progress")
-    if hauled!=null:_haul_apron(float(hauled))
+    if hauled!=null:
+        _haul_apron(float(hauled))
+        if station_foley!=null or float(hauled)>0. or state.get("pump_active")==true or state.get("mat_working")==true:
+            var host:=get_parent()
+            # A geometry study, editor preview, or detached rig can present
+            # sample damage; only the live scene's physical state makes noise.
+            if host!=null and "damage_model" in host and host.damage_model==state:
+                if station_foley==null: station_foley=preload("res://code/seafarer_station_foley.gd").new()
+                station_foley.observe(self,state)
     # Same aggregate opening as the pressure-driven flow solver: port is a
     # representative bow seam, not a claim that the solver resolves each side.
     if state.has_method("breach_area_m2"):
