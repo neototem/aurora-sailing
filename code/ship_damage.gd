@@ -29,6 +29,13 @@ const PUMP_SHAFT_W := 38.
 const PUMP_EFFICIENCY := .70
 const PUMP_FRICTION_J := 9.0
 const PUMP_OUTLET_ABOVE_FLOOR_M := 2.85
+# A pre-rigged exterior fother on retained hauling lines. These are tuning
+# assumptions for the game, not certified working loads or historical ratings.
+const MAT_WORK_MPS := 1.5
+const MAT_WORK_ENTRY_MPS := 1.5
+const MAT_HAUL_SECONDS := 30.
+const MAT_PROOF_PA := 6000.
+const MAT_EDGE_BYPASS := .08
 const BREAK_LIMIT := .25
 var sail := 1.0
 var rudder := 1.0
@@ -44,6 +51,11 @@ var pump_active := false:
 		if not value: last_pump_flow_m3s=0.
 var pump_phase := 0.
 var last_pump_flow_m3s := 0. # nonnegative volume actually delivered / last dt
+# Only the nearby operator requests work. The solver can veto it anytime.
+var mat_working := false
+var mat_progress := 0. # stowed = 0, hauled and made fast = 1
+var _mat_conditions_ok := false
+var _mat_recovery_s := 0.
 var _rig_pa := 0.0
 var _wet_entry := 0.0
 var _immersion := 0.0
@@ -80,6 +92,7 @@ func draft_offset() -> float:
 func reset() -> void:
 	sail=1.;rudder=1.;hull=1.;flood=0.;last_breach_flow_m3s=0.
 	pump_active=false;pump_phase=0.;last_pump_flow_m3s=0.
+	mat_working=false;mat_progress=0.;_mat_conditions_ok=false;_mat_recovery_s=0.
 	_rig_pa=0.;_wet_entry=0.;_immersion=0.;_entry_valid=false
 	_crest_peak=0.;_crest_hull=1.;_release=0.
 
@@ -104,17 +117,54 @@ func breach_area_m2() -> float:
 	var opening:=clampf((BREACH_START-hull)/BREACH_START,0.,1.)
 	return MAX_BREACH_M2*opening*opening
 
+func mat_can_work() -> bool:
+	return _mat_conditions_ok and hull<BREACH_START and mat_progress<1.
+
+func effective_breach_area_m2(outward:bool=false) -> float:
+	# The torn planks stay torn. Return the aperture *for flow* only.
+	var section:=breach_area_m2()
+	if mat_progress<=.65:return section # lowering gear, not across seam yet
+	var seated:=smoothstep(.65,1.,mat_progress)
+	# Exterior pressure holds the dressed cloth against inflow; reverse head
+	# can lift its perimeter. Never seal completely or turn it into a check valve.
+	return section*lerpf(1.,.55 if outward else MAT_EDGE_BYPASS,seated)
+
+func _handle_mat(speed:float,dt:float) -> void:
+	if _entry_valid and _wet_entry>MAT_WORK_ENTRY_MPS:
+		_mat_recovery_s=2. # let the overtopping/working bow settle before re-engaging
+	else:
+		_mat_recovery_s=maxf(0.,_mat_recovery_s-dt)
+	_mat_conditions_ok=_entry_valid and absf(speed)<=MAT_WORK_MPS and _mat_recovery_s<=0.
+	if not mat_can_work():
+		mat_working=false
+	if mat_working:
+		# Human hauling rate, slowed by near-limit motion. No autonomous
+		# deployment, no time accumulation while the operator is absent.
+		var effort:=maxf(absf(speed)/MAT_WORK_MPS,_wet_entry/MAT_WORK_ENTRY_MPS)
+		mat_progress=minf(1.,mat_progress+(1.-.4*clampf(effort,0.,1.))*dt/MAT_HAUL_SECONDS)
+		if mat_progress>=1.-1e-10:mat_progress=1.;mat_working=false
+	elif mat_progress>0. and _entry_valid:
+		# Retained lines hold in benign conditions. In the water, drag
+		# and renewed wave-entry shocks can stream the dressing aft.
+		var wet:=smoothstep(-.20,.35,SEAM_DEPTH_M+_immersion)
+		var load_pa:=.5*WATER_DENSITY*(speed*speed*wet+_wet_entry*_wet_entry)
+		var excess:=clampf(load_pa/MAT_PROOF_PA-1.,0.,6.)
+		mat_progress=maxf(0.,mat_progress-dt*.10*excess)
+
 func _exchange_hold(dt:float) -> void:
 	# No stale/reconstructed sea plane when paused, between samples, or when
 	# this solver runs alone. A dry *bow* does not imply a dry deep seam:
 	# the actual local water height relative to the opening makes that call.
 	last_breach_flow_m3s=0.
 	if not _entry_valid or hull>=BREACH_START: return
-	var k:=DISCHARGE*breach_area_m2()*sqrt(2.*GRAVITY)
 	var outside:=maxf(0.,SEAM_DEPTH_M+_immersion)
 	var initial:=flood*MAX_FLOOD_M3
 	var volume:=initial
 	var lip:=HOLD_PLAN_M2*HOLD_FLOOR_BELOW_SEAM_M
+	# During a single fixed-head exchange the water level approaches, but
+	# never crosses, equilibrium. Its initial direction applies throughout.
+	var reverse:=maxf(0.,(volume-lip)/HOLD_PLAN_M2)>outside
+	var k:=DISCHARGE*effective_breach_area_m2(reverse)*sqrt(2.*GRAVITY)
 	var remaining:=dt
 	# Below the opening the vented hold has no water counterpressure. A
 	# dry hole cannot empty water below its sill without a bilge pump.
@@ -197,6 +247,7 @@ func step(nav,dt:float) -> void:
 			if _release>=.24: _crest_peak=0.
 		else:
 			_release=0.
+	_handle_mat(speed,dt)
 	_exchange_hold(dt)
 	_pump_bilge(dt)
 	_rig_pa=0.;_wet_entry=0.;_immersion=0.;_entry_valid=false

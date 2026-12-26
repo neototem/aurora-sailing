@@ -11,6 +11,7 @@ const HORIZON := Vector3.UP
 
 const Walker=preload("res://code/deck_walker.gd")
 var walker=Walker.new()
+var mat_station=preload("res://code/damagecontrol_mat_station.gd").new()
 var sailor=preload("res://code/embodiment_sailor.gd").new()
 var walking:=false
 var free_look:=false
@@ -62,6 +63,7 @@ func _let_go_pump()->void:
 	if is_instance_valid(_pump_label): _pump_label.hide()
 
 func _exit_tree()->void:
+	mat_station.release()
 	_let_go_pump()
 
 func pump_reach()->bool:
@@ -126,6 +128,7 @@ func set_walk_capture(enable:bool)->void:
 		if free_look: Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
 		elif Input.mouse_mode==Input.MOUSE_MODE_CAPTURED: Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
 	if not free_look:
+		mat_station.release()
 		walker.stop()
 		_let_go_pump()
 
@@ -138,7 +141,7 @@ func helm_reach()->bool:
 
 func deck_interact()->void:
 	if walking:
-		if _toggle_pump():return
+		if _toggle_pump() or mat_station.interact(self):return
 		if not helm_reach():return
 		# Take the wheel from where the player actually stands, without jumping
 		# back to a magic camera marker. Re-selecting station C restores defaults.
@@ -154,6 +157,7 @@ func deck_interact()->void:
 	walking=true;dragging=false;set_walk_capture(true)
 
 func choose(mode: int) -> void:
+	mat_station.release()
 	sailor.conceal()
 	_let_go_pump()
 	if walking: walking=false;set_walk_capture(false)
@@ -197,6 +201,7 @@ func _gain(rate: float, dt: float) -> float:
 
 func place(dt: float, ship: Node3D, nav, water: Callable) -> void:
 	_bind_pump(ship,nav)
+	mat_station.bind_gear(ship,nav)
 	var aim := _gain(19.0, dt)
 	# Follow an explicit first-person look input on the next drawn frame.
 	# Inertia belongs to the crane, hull and optical zoom, not the player's neck.
@@ -214,6 +219,7 @@ func place(dt: float, ship: Node3D, nav, water: Callable) -> void:
 	else:
 		_deck(ship, nav, dt)
 	_refresh_pump()
+	mat_station.refresh(self)
 	snap = false
 
 func _crane(dt: float, ship: Node3D, nav, water: Callable) -> void:
@@ -249,7 +255,9 @@ func _deck(ship: Node3D, nav, dt:float) -> void:
 	fov = rad_to_deg(2.0 * atan(tan(deg_to_rad(base_fov) * 0.5) * distance_scale))
 	var local:=BOW_EYE if view==1 else helm_eye
 	if walking:
-		if _working_pump and not walker.input.is_zero_approx(): _let_go_pump()
+		if not walker.input.is_zero_approx():
+			if _working_pump: _let_go_pump()
+			if mat_station.gripping: mat_station.release()
 		if free_look: walker.move(dt,yaw,ship.global_basis.transposed()*HORIZON)
 		else: walker.stop()
 		# The existing level-horizon comfort control eases out even the small
