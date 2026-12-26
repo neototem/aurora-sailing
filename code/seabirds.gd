@@ -36,6 +36,15 @@ class Bird:
 	var arm := 0.0
 	var hand := 0.0
 	var sweep := 0.0
+	var prev_point := Vector2.ZERO
+	var prev_height := 0.0
+	var prev_euler := Vector3.ZERO
+	var prev_wings := Vector3.ZERO
+
+	func remember()->void:
+		prev_point=point;prev_height=height
+		prev_euler=Vector3(pitch,-heading,bank)
+		prev_wings=Vector3(arm,hand,sweep)
 
 var birds:Array[Bird]=[]
 var rng:=RandomNumberGenerator.new()
@@ -78,6 +87,7 @@ func translate_domain(shift:Vector2)->void:
 	for b in birds:
 		if b.active:
 			b.point-=shift
+			b.prev_point-=shift
 			b.pivot.position-=Vector3(shift.x,0.,shift.y)
 
 func _start(nav,night:bool)->void:
@@ -97,7 +107,7 @@ func _start(nav,night:bool)->void:
 	var heading:=atan2(across.x,-across.y)+rng.randf_range(-.13,.13)
 	for i in count:
 		var b:=birds[i]
-		b.active=true;b.lod=-1
+		b.active=true;b.lod=-1;b.arm=.093;b.hand=-.108;b.sweep=.012
 		b.age=0.;b.bank=0.;b.climb=0.;b.pitch=0.
 		b.air_base=rng.randf_range(10.9,13.5)
 		b.seed_phase=rng.randf_range(0.,TAU)
@@ -110,9 +120,11 @@ func _start(nav,night:bool)->void:
 		var air:=Vector2(sin(b.heading),-cos(b.heading))
 		b.ground=air*b.air_base+wind
 		b.point=intercept-b.ground*(11.5+.7*i)+across*(3.4*i)+wd*(2.9*i)
+		b.remember()
 		passed+=1
 
 func _advance(b:Bird,dt:float,nav,water,camera:Camera3D)->void:
+	b.remember()
 	b.age+=dt
 	var p:=b.seed_phase
 	var wind3:Vector3=nav.air_velocity()
@@ -171,7 +183,12 @@ func _advance(b:Bird,dt:float,nav,water,camera:Camera3D)->void:
 
 func _draw(b:Bird,camera:Camera3D,quality:int)->void:
 	if not b.active:return
-	var pos:=Vector3(b.point.x,b.height,b.point.y)
+	# Interpolate between solved states (one bounded simulation tick of latency),
+	# rather than extrapolating into a mast or stepping a wing at 30 Hz.
+	var f:=clampf(remainder/TICK,0.,1.)
+	var p:=b.prev_point.lerp(b.point,f)
+	var pos:=Vector3(p.x,lerpf(b.prev_height,b.height,f),p.y)
+	var joints:=b.prev_wings.lerp(Vector3(b.arm,b.hand,b.sweep),f)
 	var dist:=pos.distance_to(camera.position)
 	var far_range:=174. if quality>0 else 125.
 	var detailed:=39. if quality>0 else 24.
@@ -180,16 +197,16 @@ func _draw(b:Bird,camera:Camera3D,quality:int)->void:
 	if dist>far_range:tier=-1
 	b.lod=tier
 	b.pivot.position=pos
-	b.pivot.rotation=Vector3(b.pitch,-b.heading,b.bank)
+	b.pivot.rotation=Vector3(lerpf(b.prev_euler.x,b.pitch,f),lerp_angle(b.prev_euler.y,-b.heading,f),lerpf(b.prev_euler.z,b.bank,f))
 	b.pivot.visible=tier>=0
 	if tier<0:return
 	b.near_mesh.visible=tier==0;b.far_mesh.visible=tier==1
 	var strength:=smoothstep(0.,1.4,b.age)*(1.-smoothstep(far_range-22.,far_range,dist))*(1.-smoothstep(53.,57.,b.age))
 	b.pivot.scale=Vector3.ONE*maxf(.005,strength)
 	var mesh:=b.near_mesh if tier==0 else b.far_mesh
-	mesh.set_instance_shader_parameter("arm_angle",b.arm)
-	mesh.set_instance_shader_parameter("hand_angle",b.hand)
-	mesh.set_instance_shader_parameter("sweep_angle",b.sweep)
+	mesh.set_instance_shader_parameter("arm_angle",joints.x)
+	mesh.set_instance_shader_parameter("hand_angle",joints.y)
+	mesh.set_instance_shader_parameter("sweep_angle",joints.z)
 
 func step(nav,water,camera:Camera3D,quality:int,night:bool)->void:
 	var now:float=nav.time

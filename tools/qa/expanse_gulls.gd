@@ -94,6 +94,21 @@ func run()->void:
 	check(quiet_ticks>8600 and flock.passed>=3,"Encounter density")
 	check(near_ticks>3 and far_ticks>15 and glide_ticks>15 and flap_ticks>15,"Missing LOD or motion mode")
 	check(max_bank>.14 and windward>200 and rewinds>=1 and forced_shifts==4,"Turn, wind or rebase coverage")
+	# A 120 Hz display must see three distinct intermediate poses between
+	# 30 Hz integrations; they stay on the solved path, also through a rebase.
+	var probe=flock.birds[0]
+	probe.active=true
+	probe.point=nav.pos+Vector2(15.,17.);probe.height=10.
+	probe.remember()
+	probe.point+=Vector2(1.2,.7);probe.height+=.8;probe.arm=.8
+	var start_pos:=Vector3(probe.prev_point.x,probe.prev_height,probe.prev_point.y)
+	var end_pos:=Vector3(probe.point.x,probe.height,probe.point.y)
+	var last:=start_pos
+	for phase in [.25,.5,.75]:
+		flock.remainder=phase*flock.TICK
+		flock._draw(probe,c,2)
+		check(probe.pivot.position.distance_to(start_pos.lerp(end_pos,phase))<.001 and probe.pivot.position.distance_to(last)>.03,"120 Hz smooth local-pose interpolation")
+		last=probe.pivot.position
 	var hi=flock.birds[0].near_mesh.mesh;var lo=flock.birds[0].far_mesh.mesh
 	check(hi.get_surface_count()==1 and lo.get_surface_count()==1,"Meshes need one draw per active bird")
 	var aabb:AABB=hi.get_aabb()
