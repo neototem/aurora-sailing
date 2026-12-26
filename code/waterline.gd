@@ -10,10 +10,12 @@ var texture: ImageTexture
 var hull: PackedVector3Array
 var level: PackedFloat32Array
 var damp: PackedFloat32Array
+var deck = preload("res://code/deck_wash.gd").new()
 var last := -1.
 var last_daylight := -1.
 
 func setup(ship) -> void:
+	deck.setup(ship)
 	texture = ImageTexture.create_from_image(panel)
 	for type in [5, 6, 8, 9]:
 		ship.finishes[type].set_shader_parameter("wash", texture)
@@ -35,6 +37,10 @@ func update(ship, water, nav, daylight: float, quality: int) -> void:
 		if absf(daylight-last_daylight) > .003:
 			ship.finishes[type].set_shader_parameter("sun_bounce", daylight)
 	if absf(daylight-last_daylight) > .003: last_daylight=daylight
+	var speed:float = clampf(nav.speed*.195,0.,1.55)
+	# The GPU tank owns the remaining response in the full renderer.
+	var analytic_share := .659 if water.mat.get_shader_parameter("wake_on")==true else 1.
+	deck.update(ship,water,nav,speed,analytic_share)
 	var delta := t-last
 	var reset := last<0. or delta<0. or delta>.41
 	if not reset and delta < [.099,.049,.032][quality]: return
@@ -42,9 +48,6 @@ func update(ship, water, nav, daylight: float, quality: int) -> void:
 	var step := 1 if quality==2 else 2
 	var transform:Transform3D = ship.transform
 	var clear:float = delta*DRY_RATE*lerpf(1.,.29,nav.storm)
-	var speed:float = clampf(nav.speed*.195,0.,1.55)
-	# The GPU tank owns the remaining response in the full renderer.
-	var analytic_share := .659 if water.mat.get_shader_parameter("wake_on")==true else 1.
 	var tilt:float = maxf(.41,transform.basis.y.y)
 	for row in 2:
 		var start := row*STATIONS

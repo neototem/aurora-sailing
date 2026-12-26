@@ -129,6 +129,8 @@ func action(cmd:String) -> void:
 			return
 		"camera": camera.choose((camera.view+1)%3)
 		"reset": camera.choose(0)
+		"sheet_mode":
+			if not paused: nav.set_manual_sheet(not nav.manual_sheet)
 		"horizon":
 			if camera.view!=0: camera.level_horizon=not camera.level_horizon
 		"light": light_mode=(light_mode+1)%4
@@ -169,16 +171,18 @@ func _input(event:InputEvent) -> void:
 				KEY_M: action("mute")
 				KEY_Q: action("quality")
 				KEY_H: action("hide")
+				KEY_V:
+					if not event.ctrl_pressed and not event.alt_pressed: action("sheet_mode")
 				KEY_1,KEY_KP_1: action("weather0")
 				KEY_2,KEY_KP_2: action("weather1")
 				KEY_3,KEY_KP_3: action("weather2")
 	elif not paused and (event is InputEventMouse or event is InputEventMagnifyGesture):
 		camera.mouse(event)
 
-func drive(dt:float,turn:float,sheet:float) -> void:
+func drive(dt:float,turn:float,hoist:float,ease:float = 0.) -> void:
 	step_timer+=dt
 	while step_timer>=FIXED-.00000001:
-		nav.advance(FIXED,turn,sheet)
+		nav.advance(FIXED,turn,hoist,ease)
 		if maxf(absf(nav.pos.x),absf(nav.pos.y))>768.:
 			recenter()
 		water.advance(nav.time,nav.sea)
@@ -226,8 +230,8 @@ func _process(dt:float) -> void:
 	var pad:Vector2=controls.sample(dt,paused,camera)
 	if not paused:
 		var turn:=float(Input.is_physical_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT))-float(Input.is_physical_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
-		var sheet:=float(Input.is_physical_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP))-float(Input.is_physical_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN))
-		drive(dt,turn if turn!=0. else pad.x,sheet if sheet!=0. else pad.y)
+		var hoist:=float(Input.is_physical_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP))-float(Input.is_physical_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN))
+		drive(dt,turn if turn!=0. else pad.x,hoist if hoist!=0. else pad.y,controls.sheet_input(paused))
 	if paused and reflection_settle_frames > 0:
 		reflection_settle_frames -= 1
 		if reflection_settle_frames == 0:

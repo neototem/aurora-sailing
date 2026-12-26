@@ -74,6 +74,29 @@ var _tack := -1.0      # deadband keeps the selected side on a dead run
 var _heel := 0.0
 var _cloth_load := 1.0 # aerodynamic fill, not the amount of sail hoisted
 var _backed := false
+# An aggregate sheet for both gaff sails. Its lead sets a maximum opening,
+# not an actuator that pushes the boom outward or adds propulsion.
+const SHEET_CLOSE := 3.0 * PI / 180.0
+const SHEET_EASE := 85.0 * PI / 180.0
+const SHEET_RATE := 20.0 * PI / 180.0 # angular-equivalent setting per second
+var manual_sheet := false
+var sheet_limit := .471 # unsigned; the same line length on either tack
+var _sheet_luff := false
+var _sheet_stall := false
+
+static func _assisted_limit(awa:float) -> float:
+	return clampf((awa-.20)*.65,.052,1.38)
+
+func set_manual_sheet(enabled:bool) -> void:
+	if manual_sheet == enabled: return
+	if enabled:
+		# Pick up the line where the assist was holding it. During a tack
+		# the travelling boom angle is not the length of the available sheet.
+		var flow := _apparent_flow()
+		sheet_limit = clampf(_assisted_limit(atan2(absf(flow.y),-flow.x)),SHEET_CLOSE,SHEET_EASE)
+	manual_sheet = enabled
+	_sheet_luff = false
+	_sheet_stall = false
 
 func _apparent_flow() -> Vector2:
 	var rel := wind_dir-heading
@@ -86,7 +109,8 @@ func helm_readings() -> Dictionary:
 	var vane := Vector2(-flow.y,flow.x)
 	return {"wind_from":vane, "angle":atan2(vane.x,-vane.y), "load":_cloth_load,
 		"canvas":canvas, "backed":_backed, "rudder":rudder,
-		"leeway":atan2(_sway,maxf(speed,.01))}
+		"leeway":atan2(_sway,maxf(speed,.01)), "manual_sheet":manual_sheet,
+		"boom_angle":absf(boom), "sheet_limit":sheet_limit, "luff":_sheet_luff, "stall":_sheet_stall}
 
 func air_velocity() -> Vector3:
 	return Vector3(sin(wind_dir),0.,-cos(wind_dir))*wind
@@ -100,7 +124,7 @@ func select_weather(id:int,instant := false) -> void:
 		first = true
 		_wave_entry_decel = 0.0
 
-func advance(dt:float, turn:float, sheet:float) -> void:
+func advance(dt:float, turn:float, hoist:float, ease:float = 0.) -> void:
 	if dt <= 0.0:
 		return
 	time += dt
@@ -110,7 +134,7 @@ func advance(dt:float, turn:float, sheet:float) -> void:
 	wind = lerpf(wind,air,1.-exp(-dt*.721))
 	storm = lerpf(storm,float(weather == 2),1.-exp(-dt*.43))
 	wind_dir = -.26+.103*sin(.112*time)+.16*sin(.051*time)+.019*sin(.392*time)
-	trim = clampf(trim+clampf(sheet,-1.,1.)*dt*.498,0.,1.)
+	trim = clampf(trim+clampf(hoist,-1.,1.)*dt*.498,0.,1.)
 	canvas = lerpf(canvas,trim,1.-exp(-3.42*dt))
 	rudder = lerpf(rudder,clampf(turn,-1.,1.),1.-exp(-dt*3.97))
 
@@ -121,7 +145,14 @@ func advance(dt:float, turn:float, sheet:float) -> void:
 	var awa := atan2(absf(flow.y),-flow.x) # 0 = head to wind, PI = dead run
 	if absf(flow.y) > maxf(.22,.07*apparent_speed):
 		_tack = signf(flow.y)
-	var set_angle := clampf((awa-.20)*.65,.052,1.38)
+	var set_angle := _assisted_limit(awa)
+	if not is_zero_approx(ease):
+		set_manual_sheet(true)
+		sheet_limit = clampf(sheet_limit + clampf(ease,-1.,1.)*dt*SHEET_RATE,SHEET_CLOSE,SHEET_EASE)
+	if manual_sheet:
+		# With surplus sheet the sail streams along the apparent wind. The
+		# sheet constrains its leeward travel; it cannot back it through the wind.
+		set_angle = minf(sheet_limit,awa)
 	var desired_boom := _tack * set_angle * smoothstep(.0,.38,canvas)
 	# Damped boom inertia; old-tack canvas can briefly backwind before it fills.
 	_boom_rate = (_boom_rate+dt*8.6*(desired_boom-boom))/(1.+4.7*dt+8.6*dt*dt)
@@ -146,6 +177,13 @@ func advance(dt:float, turn:float, sheet:float) -> void:
 	var old_side := smoothstep(.04,.64,-boom*_tack)
 	_backed = old_side > .20
 	var load_target := smoothstep(.10,.49,awa)*(1.0-.8*old_side)
+	# If paid out to the apparent airflow the sail luffs even on a reach.
+	# Do not turn this into a speed multiplier: pressure is still resolved
+	# below from the actual inertial boom, cloth and relative wind.
+	_sheet_luff = manual_sheet and along_cloth > 0. and absf(incidence) < .11
+	_sheet_stall = manual_sheet and awa < PI*.5 and along_cloth > 0. and separation > .90
+	if manual_sheet and along_cloth > 0.:
+		load_target *= smoothstep(.025,.18,absf(incidence))
 	var fill_rate := 3.8 if load_target < _cloth_load else 1.18
 	_cloth_load = lerpf(_cloth_load,load_target,1.-exp(-dt*fill_rate))
 	lift *= _cloth_load

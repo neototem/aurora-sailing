@@ -118,6 +118,8 @@ class InstrumentFace extends Control:
 				msg = "Камера  ·  " + CAMERAS[next.camera]
 			elif state.get("horizon",false) != next.get("horizon",false):
 				msg = "Рівний горизонт" if next.horizon else "Рух палуби"
+			elif state.get("helm",{}).get("manual_sheet",false) != next.get("helm",{}).get("manual_sheet",false):
+				msg = "Шкоти: вручну" if next.helm.manual_sheet else "Шкоти: автоматично"
 			elif state.quality != next.quality:
 				msg = "Графіка  ·  " + QUALITY[next.quality]
 			elif state.muted != next.muted:
@@ -125,7 +127,7 @@ class InstrumentFace extends Control:
 			if not msg.is_empty():
 				message = msg
 				message_at = now
-		var changed := state.is_empty() or menu != show_menu
+		var changed:bool = state.is_empty() or menu != show_menu or state.get("helm",{}).get("manual_sheet",false) != next.get("helm",{}).get("manual_sheet",false)
 		# Button commands are discrete, not readings. Never delay a camera,
 		# weather, light, mute or quality change behind the 30Hz gauge rate.
 		if not state.is_empty():
@@ -365,13 +367,23 @@ class InstrumentFace extends Control:
 		var label := "Наповнені"
 		if float(helm.canvas) < .045:
 			label = "Прибрані"
+		elif bool(helm.get("luff",false)) and not bool(helm.backed):
+			label = "Заполіскують"
+		elif bool(helm.get("stall",false)) and not bool(helm.backed):
+			label = "Зрив потоку"
 		elif absf(angle) < .49 and float(helm.load) < .78:
 			label = "Заполіскують"
 		elif bool(helm.backed):
 			label = "Гік переходить"
 		elif float(helm.load) < .76:
 			label = "Набирають вітер"
-		_text(480, y + 48, label, 15, GOLD if label == "Заполіскують" else LIGHT, false, 0, true)
+		_text(480, y + 48, label, 15, GOLD if label in ["Заполіскують","Зрив потоку"] else LIGHT, false, 0, true)
+		var manual := bool(helm.get("manual_sheet",false))
+		var sheet_hint := "Шкоти: авто  ·  L3" if gamepad else "Шкоти: авто  ·  V"
+		if manual:
+			sheet_hint = "Гік %d° / ліміт %d°   ·   %s" % [roundi(rad_to_deg(helm.boom_angle)),
+				roundi(rad_to_deg(helm.sheet_limit)), "B + ↑/↓" if gamepad else "J / K"]
+		_text(480, y + 67, sheet_hint, 13, GOLD if manual else LIGHT, false, 0, true)
 
 	func _instruments() -> void:
 		draw_set_transform(Vector2(0, size.y), -PI * 0.5)
@@ -474,8 +486,8 @@ class InstrumentFace extends Control:
 		_text(MARGIN + 220, y + 666, "Вітрила", 16)
 		_text(MARGIN + 333, y + 666, "H", 16, GOLD, true)
 		_text(MARGIN + 363, y + 666, "Прилади", 16)
-		_text(MARGIN, y + 701, "Затисни ліву кнопку миші й потягни для огляду.", 16, LIGHT)
-		_text(MARGIN, y + 729, "Обертай коліщатко, щоб змінити відстань.", 16, LIGHT)
+		_text(MARGIN, y + 701, "J: добрати шкот  ·  K: потравити  ·  V: ручний / авто", 16, LIGHT)
+		_text(MARGIN, y + 729, "Ліва кнопка: огляд  ·  Коліщатко: масштаб", 16, LIGHT)
 		_text(MARGIN, y + 757, "Натисни коліщатко на палубі, щоб вирівняти горизонт.", 15, LIGHT)
 
 	func _arrow(x: float, y: float, d: Vector2) -> void:
@@ -501,7 +513,7 @@ class InstrumentFace extends Control:
 		_arrow(left + 25, y + 734, Vector2.DOWN)
 		_arrow(left + 44, y + 734, Vector2.RIGHT)
 		_text(left + 64, y + 734, "Хвилі", 16)
-		_text(left, y + 757, "A   ·   Рівний горизонт на палубі", 15, LIGHT)
+		_text(left, y + 757, "A: горизонт   ·   B + ↑/↓: добрати / потравити   ·   L3: авто/руч.", 14, LIGHT)
 		_arrow(mid + 7, y + 734, Vector2.UP)
 		_text(mid + 37, y + 734, "Час доби", 16)
 
