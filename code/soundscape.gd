@@ -45,9 +45,130 @@ var near_field := 1.0
 var rain_phase := 0.0
 var _bus_owned := false
 
+# Boot contact Foley: short, original offline-generated PCM transients, no
+# idle mixers/loop clocks and no audio-thread synthesis. These are deliberately
+# separate from voices (the existing ambient decoders + their lifetime).
+const WalkFloor := preload("res://code/deck_walker.gd")
+const BOOTS := [
+	preload("res://art/audio/deck_foley/wood_0.wav"),preload("res://art/audio/deck_foley/wood_1.wav"),
+	preload("res://art/audio/deck_foley/wood_2.wav"),preload("res://art/audio/deck_foley/wood_3.wav")]
+const FILM := [
+	preload("res://art/audio/deck_foley/film_0.wav"),preload("res://art/audio/deck_foley/film_1.wav"),
+	preload("res://art/audio/deck_foley/film_2.wav")]
+var _shoe_voices:Array[AudioStreamPlayer3D] = []
+var _wet_deck # The same CPU wash fronts that shade the deck. No GPU readback.
+var _foot_camera:Camera3D
+var _foot_valid := false
+var _foot_source_serial := -1
+var _foot_last := Vector2.ZERO
+var _foot_distance := 0.0
+var _foot_speed := 0.0
+var foot_contacts := 0
+var last_foot_wet := 0.0
+var _last_dry := -1
+var _last_film := -1
+var _foot_rng := RandomNumberGenerator.new()
+
+# The wet front and retained damp footprint are independent on each rail.
+# Interpolate the two neighboring stations, just as the deck material does.
+# A merely damp footprint softens the contact; only a free film adds a swish.
+static func contact_film(surface, p:Vector2) -> Vector2:
+	if surface==null or not surface.active: return Vector2.ZERO
+	var n:int=surface.STATIONS
+	if surface.rail.size()!=2*n: return Vector2.ZERO
+	var at:=clampf((p.y-surface.STEM)/(surface.STERN-surface.STEM),0.,1.)*(n-1)
+	var lo:=floori(at)
+	var hi:=mini(lo+1,n-1)
+	var cover:=Vector2.ZERO
+	for side:int in 2:
+		var a:=side*n+lo;var b:=side*n+hi
+		var x:=p.x*(-1.0 if side==0 else 1.0)
+		var bank:=lerpf(absf(surface.rail[a].x),absf(surface.rail[b].x),at-lo)+float(surface.DRY_MARGIN)
+		var run:=lerpf(surface.film[a],surface.film[b],at-lo)
+		var mark:=lerpf(surface.damp[a],surface.damp[b],at-lo)
+		cover=cover.max(Vector2(smoothstep(-.025,.082,x-bank+run),smoothstep(-.025,.082,x-bank+mark)))
+	return cover
+
+func _prepare_shoes() -> void:
+	if not _shoe_voices.is_empty():return
+	for label in ["PortHeel","StarboardHeel","DeckFilm"]:
+		var p:=AudioStreamPlayer3D.new()
+		p.name=label;p.bus=mix_bus
+		p.unit_size=1.7;p.max_distance=12.;p.max_db=0.;p.panning_strength=1.0
+		p.attenuation_filter_cutoff_hz=12000.
+		add_child(p)
+		_shoe_voices.append(p)
+	_foot_rng.randomize()
+
+func _contact(p:Vector2,yaw:float,side:int,speed:float) -> void:
+	var lateral:=Vector2.RIGHT.rotated(yaw)*(.105 if side else -.105)
+	var toe:=p+lateral
+	if not WalkFloor.is_clear(toe):toe=p # don't put the boot through a fitting/rail
+	var floor_y:=WalkFloor.floor_height(toe)
+	var wet:=contact_film(_wet_deck,toe)
+	last_foot_wet=wet.x
+	foot_contacts+=1
+	_prepare_shoes()
+	var force:=smoothstep(.12,1.55,speed)
+	var wood:=_shoe_voices[side]
+	# 2 independent boot emitters: a new heel never moves the previous one.
+	wood.position=Vector3(toe.x,floor_y+.018,toe.y)
+	_last_dry=(_last_dry+_foot_rng.randi_range(1,BOOTS.size()-1))%BOOTS.size()
+	wood.stream=BOOTS[_last_dry]
+	wood.volume_linear=(.16+.24*force)*(1.-.23*wet.y)
+	wood.pitch_scale=_foot_rng.randf_range(.93,1.08)*lerpf(1.0,.90,wet.y)
+	wood.play()
+	if wet.x>.025:
+		var film_voice:=_shoe_voices[2]
+		film_voice.position=wood.position
+		_last_film=(_last_film+_foot_rng.randi_range(1,FILM.size()-1))%FILM.size()
+		film_voice.stream=FILM[_last_film]
+		film_voice.pitch_scale=_foot_rng.randf_range(.90,1.12)
+		film_voice.volume_linear=(.072+.19*force)*wet.x
+		film_voice.play()
+
+func _deck_contacts(camera:Camera3D,dt:float) -> void:
+	if camera==null or not camera.has_method("deck_interact") or not bool(camera.get("walking")) or not bool(camera.get("free_look")):
+		_foot_valid=false;return
+	var walker=camera.get("walker")
+	if walker==null:
+		_foot_valid=false;return
+	var p:Vector2=walker.feet
+	var serial:int=int(walker.step_serial) if "step_serial" in walker else -1
+	if not _foot_valid or _foot_camera!=camera or dt<=0. or dt>.22:
+		_foot_valid=true;_foot_camera=camera;_foot_last=p
+		_foot_source_serial=serial;_foot_speed=0.;_foot_distance=0.
+		return
+	var d:=p.distance_to(_foot_last)
+	_foot_last=p
+	# Ignore discontinuities (boarding, restored positions). Never play a
+	# queue of missed steps on returning from pause or catching a long frame.
+	if d>maxf(.28,2.8*dt):
+		_foot_source_serial=serial;_foot_distance=0.;_foot_speed=0.;return
+	var made_step:=false
+	var side:=foot_contacts%2
+	if serial>=0:
+		# New walker supplies foot plants after actual swept deck collision;
+		# use its exact phase rather than guessing from keyboard or eye bob.
+		made_step=serial>_foot_source_serial and _foot_source_serial>=0
+		_foot_source_serial=serial
+		side=serial%2
+		_foot_speed=float(walker.last_step_speed) if "last_step_speed" in walker else d/dt
+	else:
+		# Compatible with the original Foundation walker: integrate its
+		# accepted ship-local path, invariant to heel, waves, world rebasing.
+		_foot_speed=lerpf(_foot_speed,d/dt,1.-exp(-12.*dt))
+		_foot_distance+=d
+		var span:=lerpf(.43,.69,smoothstep(.3,1.45,_foot_speed))
+		if _foot_distance>=span and d>.00001:
+			_foot_distance=fmod(_foot_distance,span);made_step=true
+	if made_step:_contact(p,float(camera.get("yaw")),side,_foot_speed)
+
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	rng.randomize()
+	var line=get_parent().get("waterline")
+	if line!=null:_wet_deck=line.get("deck")
 	mix_bus = StringName("Aurora_%d" % get_instance_id())
 	var index := AudioServer.bus_count
 	AudioServer.add_bus()
@@ -102,6 +223,9 @@ func _exit_tree() -> void:
 		p.stop()
 		p.stream = null
 	voices.clear()
+	for p in _shoe_voices:
+		p.stop();p.stream=null
+	_shoe_voices.clear()
 	# Wait for one final mix boundary, as in the Windows release path.
 	var deadline := Time.get_ticks_msec() + 150
 	var elapsed := AudioServer.get_time_since_last_mix()
@@ -180,6 +304,10 @@ func update_sound(dt: float, t: float, speed: float, wind: float, storm: float,
 	if not paused and dt > 0.:
 		_lightning(dt, storm, muted)
 	if quiet or dt <= 0.:
+		_foot_valid=false
+		if suspend:
+			for p in _shoe_voices:
+				if p.playing:p.stop() # no stale steps on resume
 		previous_impact = impact
 		previous_trim = trim
 		previous_heel = heel
@@ -196,6 +324,7 @@ func update_sound(dt: float, t: float, speed: float, wind: float, storm: float,
 	# A mast 6 m away carries intelligible rig noise, while at 70 m the
 	# horizon bed should dominate. Fixed voice positions retain stereo bearing.
 	var camera := get_viewport().get_camera_3d()
+	_deck_contacts(camera,dt)
 	var perspective := 1.0
 	if is_instance_valid(camera):
 		var distance := camera.global_position.distance_to(global_position)

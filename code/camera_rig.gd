@@ -3,10 +3,21 @@ extends Camera3D
 ## Do not tween the eye between stations: that path cuts through the hull.
 # Match the revised watertight bow and turned helm geometry.
 const BOW_EYE := Vector3(0.592, 4.041, -8.414)
-const HELM_EYE := Vector3(0.293, 4.345, 9.68)
+# The fitted wheel is centred at (0,3.41328,8.115). The old eye was
+# 1.565m behind its plane; stand within actual arm's reach of the rim.
+const HELM_EYE := Vector3(0.23, 4.215, 8.70)
 const CRANE_BEARING := 0.913
 const HORIZON := Vector3.UP
 
+const Walker=preload("res://code/deck_walker.gd")
+var walker=Walker.new()
+var mat_station=preload("res://code/damagecontrol_mat_station.gd").new()
+var sailor=preload("res://code/embodiment_sailor.gd").new()
+var walking:=false
+var free_look:=false
+var helm_eye:=HELM_EYE
+var helm_deck_stance:=false
+var eye_bias:=0.
 var view := 0
 var yaw := 0.0
 var pitch := 0.0
@@ -25,14 +36,134 @@ var _clearance := 0.0
 var level_horizon := false # deck comfort setting; retained between stations
 var _hull_follow := 1.0
 
+
+# Optional ship-local station. This camera owns only the sailor's grip; the
+# fixed-step damage model alone moves water. Do not imply a pump when an old
+# ship or damage model lacks the corresponding capability.
+const PUMP_STANCE_RADIUS := .43
+var _pump_ship: Node3D
+var _pump_damage: Object
+var _pump_capable := false
+var _working_pump := false
+var _pump_label: Label3D
+
+func _bind_pump(ship:Node3D, nav)->void:
+	var model: Object=nav.get("damage") if ship.has_method("bilge_interaction_point") else null
+	if ship==_pump_ship and model==_pump_damage: return
+	_let_go_pump()
+	_pump_ship=ship
+	walker.station_obstacle=ship.call("bilge_keepout_rect") if ship.has_method("bilge_keepout_rect") else Rect2()
+	_pump_damage=model
+	_pump_capable=is_instance_valid(model) and "pump_active" in model
+
+func _let_go_pump()->void:
+	if _working_pump and is_instance_valid(_pump_damage):
+		_pump_damage.set("pump_active",false)
+	_working_pump=false
+	if is_instance_valid(_pump_label): _pump_label.hide()
+
+func _exit_tree()->void:
+	mat_station.release()
+	_let_go_pump()
+
+func pump_reach()->bool:
+	if not walking or not free_look or view==0 or not _pump_capable or not is_instance_valid(_pump_ship): return false
+	var station:Vector3=_pump_ship.call("bilge_interaction_point")
+	return walker.feet.distance_squared_to(Vector2(station.x,station.z))<=PUMP_STANCE_RADIUS*PUMP_STANCE_RADIUS and absf(walker.floor_height(walker.feet)-station.y)<.30
+
+func _pump_target()->Vector3:
+	if _pump_ship.has_method("bilge_prompt_point"):
+		return _pump_ship.to_global(_pump_ship.call("bilge_prompt_point"))
+	var station:Vector3=_pump_ship.call("bilge_interaction_point")
+	return _pump_ship.to_global(station+Vector3.UP)
+
+func _sees_pump()->bool:
+	var to_pump:=_pump_target()-global_position
+	return -global_basis.z.dot(to_pump.normalized())>.40
+
+func _toggle_pump()->bool:
+	if _working_pump:
+		_let_go_pump()
+		return true
+	if not pump_reach() or not _sees_pump(): return false
+	_working_pump=true
+	_pump_damage.set("pump_active",true)
+	walker.stop()
+	return true
+
+func _refresh_pump()->void:
+	if _working_pump and (not pump_reach() or not _pump_damage.get("pump_active")):
+		_let_go_pump()
+	var host:=get_parent()
+	if not pump_reach() or not _sees_pump() or (host and "hidden" in host and host.get("hidden")):
+		if is_instance_valid(_pump_label): _pump_label.hide()
+		return
+	if not is_instance_valid(_pump_label):
+		_pump_label=Label3D.new()
+		_pump_label.name="BilgeHint"
+		_pump_label.top_level=true
+		_pump_label.billboard=BaseMaterial3D.BILLBOARD_ENABLED
+		_pump_label.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_pump_label.font_size=32
+		_pump_label.outline_size=5
+		_pump_label.pixel_size=.00077
+		add_child(_pump_label)
+	var txt:="E / B+A · Качати помпу"
+	if _working_pump:
+		txt="Трюм сухий" if float(_pump_damage.get("flood"))<=.000001 else "Відкачуємо воду"
+		txt+="\nE / B+A · Зупинити"
+	if txt!=_pump_label.text: _pump_label.text=txt
+	_pump_label.global_position=_pump_target()
+	_pump_label.show()
+
 func _ready() -> void:
 	near = 0.067
 	far = 80000.0 # Public ocean horizon; the ship reflection keeps its own short frustum.
 	keep_aspect = Camera3D.KEEP_HEIGHT
 	current = true
 
+func set_walk_capture(enable:bool)->void:
+	free_look=enable and walking
+	if DisplayServer.get_name()!="headless":
+		if free_look: Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
+		elif Input.mouse_mode==Input.MOUSE_MODE_CAPTURED: Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
+	if not free_look:
+		mat_station.release()
+		walker.stop()
+		_let_go_pump()
+
+func _notification(what:int)->void:
+	if what==NOTIFICATION_APPLICATION_FOCUS_OUT and walking: set_walk_capture(false)
+
+func helm_reach()->bool:
+	var p:Vector2=walker.feet
+	return walking and absf(p.x)<.74 and p.y>=8.41 and p.y<=8.94
+
+func deck_interact()->void:
+	if walking:
+		if _toggle_pump() or mat_station.interact(self):return
+		if not helm_reach():return
+		# Take the wheel from where the player actually stands, without jumping
+		# back to a magic camera marker. Re-selecting station C restores defaults.
+		helm_eye=Vector3(walker.feet.x,Walker.floor_height(walker.feet)+walker.rendered_eye_height,walker.feet.y)
+		helm_deck_stance=true; view=2; walking=false;set_walk_capture(false)
+		return
+	if view==0:choose(2)
+	var eye:=BOW_EYE if view==1 else helm_eye
+	if not walker.board(eye):return
+	# Preserve the current view on entry even if the fixed station was still
+	# easing toward its previous target. Captured look itself must not lag.
+	if not snap: orbit=yaw;tilt=pitch
+	walking=true;dragging=false;set_walk_capture(true)
+
 func choose(mode: int) -> void:
+	mat_station.release()
+	sailor.conceal()
+	_let_go_pump()
+	if walking: walking=false;set_walk_capture(false)
+	helm_eye=HELM_EYE;helm_deck_stance=false
 	view = clampi(mode, 0, 2)
+	eye_bias=.165 if view==1 else .233
 	orbit = 0.0
 	tilt = 0.0
 	zoom = 1.0
@@ -46,6 +177,8 @@ func mouse(e: InputEvent) -> void:
 			dolly(-log(e.factor)/0.109)
 	elif e is InputEventMouseButton:
 		if e.button_index == MOUSE_BUTTON_LEFT or e.button_index == MOUSE_BUTTON_RIGHT:
+			if walking and e.pressed and not free_look:
+				set_walk_capture(true)
 			dragging = e.pressed
 		if e.pressed and e.button_index == MOUSE_BUTTON_MIDDLE and view != 0:
 			level_horizon = not level_horizon
@@ -53,10 +186,11 @@ func mouse(e: InputEvent) -> void:
 			dolly(-e.factor)
 		elif e.pressed and e.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			dolly(e.factor)
-	elif dragging and e is InputEventMouseMotion:
+	elif (dragging or (walking and free_look)) and e is InputEventMouseMotion:
 		var sensitivity := minf(zoom, 1.0)
-		orbit = wrapf(orbit + e.relative.x * (-0.0041 if view == 0 else 0.00281) * sensitivity, -PI, PI)
-		tilt = clampf(tilt + e.relative.y * (0.0034 if view == 0 else -0.0029) * sensitivity,
+		var delta:Vector2=e.screen_relative if walking and e.screen_relative!=Vector2.ZERO else e.relative
+		orbit = wrapf(orbit + delta.x * (-0.0041 if view == 0 else 0.00281) * sensitivity, -PI, PI)
+		tilt = clampf(tilt + delta.y * (0.0034 if view == 0 else -0.0029) * sensitivity,
 				-0.335 if view == 0 else -1.14, 1.354)
 
 func dolly(step: float) -> void:
@@ -66,9 +200,13 @@ func _gain(rate: float, dt: float) -> float:
 	return 1.0 if snap else 1.0 - exp(-rate * maxf(0.0, dt))
 
 func place(dt: float, ship: Node3D, nav, water: Callable) -> void:
+	_bind_pump(ship,nav)
+	mat_station.bind_gear(ship,nav)
 	var aim := _gain(19.0, dt)
-	yaw = lerp_angle(yaw, orbit, aim)
-	pitch = lerpf(pitch, tilt, aim)
+	# Follow an explicit first-person look input on the next drawn frame.
+	# Inertia belongs to the crane, hull and optical zoom, not the player's neck.
+	yaw = orbit if walking else lerp_angle(yaw, orbit, aim)
+	pitch = tilt if walking else lerpf(pitch, tilt, aim)
 	distance_scale = lerpf(distance_scale, zoom, _gain(9.73, dt))
 	follow = lerp_angle(follow, float(nav.heading), _gain(3.48, dt))
 	_course_lead = lerpf(_course_lead, clampf(float(nav.yaw_rate) * 0.42, -0.115, 0.115), _gain(2.3, dt))
@@ -79,7 +217,9 @@ func place(dt: float, ship: Node3D, nav, water: Callable) -> void:
 	if view == 0:
 		_crane(dt, ship, nav, water)
 	else:
-		_deck(ship, nav)
+		_deck(ship, nav, dt)
+	_refresh_pump()
+	mat_station.refresh(self)
 	snap = false
 
 func _crane(dt: float, ship: Node3D, nav, water: Callable) -> void:
@@ -107,20 +247,33 @@ func _crane(dt: float, ship: Node3D, nav, water: Callable) -> void:
 	eye.y += _clearance
 	look_at_from_position(eye, center, HORIZON)
 
-func _deck(ship: Node3D, nav) -> void:
+func _deck(ship: Node3D, nav, dt:float) -> void:
 	near = 0.054
 	# Wheel zooms the lens rather than translating the eye through deck fittings.
 	# Linear focal length ratios correspond to tan(FOV/2), not degrees.
 	var base_fov := 66.0 if view == 1 else 66.3
 	fov = rad_to_deg(2.0 * atan(tan(deg_to_rad(base_fov) * 0.5) * distance_scale))
-	var eye := ship.to_global(BOW_EYE if view == 1 else HELM_EYE)
+	var local:=BOW_EYE if view==1 else helm_eye
+	if walking:
+		if not walker.input.is_zero_approx():
+			if _working_pump: _let_go_pump()
+			if mat_station.gripping: mat_station.release()
+		if free_look: walker.move(dt,yaw,ship.global_basis.transposed()*HORIZON)
+		else: walker.stop()
+		# The existing level-horizon comfort control eases out even the small
+		# step translation; no forced head tilt, side sway or FOV animation.
+		local=walker.local_eye(ship,dt,_hull_follow)
+		eye_bias=lerpf(eye_bias,0.,1.-exp(-3.8*dt))
+	elif not helm_deck_stance: eye_bias=.165 if view==1 else .233
+	var eye := ship.to_global(local)
 	# The feet follow the real deck rigidly, but a sailor stabilizes their gaze
-	# against high-frequency pitch and heel. Do not invent independent head bob.
+	# against high-frequency pitch and heel. No idle head oscillation.
 	# At the wheel, the resting gaze looks a little into the turn.
 	# Suppress that lead when looking along a rail or using the spyglass.
 	var lead := _course_lead * (1.-smoothstep(.10,.72,absf(yaw))) * minf(distance_scale,1.)
-	var course := Basis(HORIZON, -float(nav.heading) - (lead if view == 2 else 0.))
+	var course := Basis(HORIZON, -float(nav.heading) - (lead if view == 2 and not walking and not helm_deck_stance else 0.))
 	var vessel := course * Basis(Vector3.RIGHT, _pitch_sea * 0.64 * _hull_follow) * Basis(Vector3.BACK, roll * 0.36 * _hull_follow)
-	var neck := Basis(HORIZON, -yaw) * Basis(Vector3.RIGHT, pitch - (0.165 if view == 1 else 0.233))
+	var neck := Basis(HORIZON, -yaw) * Basis(Vector3.RIGHT, pitch - eye_bias)
 	var pose := (vessel * neck).orthonormalized()
 	global_transform = Transform3D(pose, eye)
+	sailor.pose(self,ship,walker,local,yaw,dt,walking,3 if walking else view)

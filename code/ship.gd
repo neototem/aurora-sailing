@@ -4,6 +4,37 @@ extends Node3D
 
 const SHIP = preload("res://art/ship.res")
 const SPARS = [preload("res://art/spars0.res"),preload("res://art/spars1.res")]
+const BOOM_JAWS = preload("res://art/foundation_ship_boom.glb")
+const TACK_BAIL := Vector3(0.,.197,.382) # top bearing face, jaw-local
+const DAMAGE_PRESSURE := [1.,.95,.71,.045]
+const ROLLED_REMAINDER := [1.,.97,.80,.39]
+const BLOWN_CORNER = preload("res://art/immersion_torn_clew.glb")
+const FOREDECK = preload("res://art/immersion_foredeck_contact.gd")
+const SHEET_HALVES := 6
+const SHEET_STEP := 1./60.
+const SHEET_RADIUS_JIB := .016
+# Authored common lift pump. Dimensions in metres, round-trip phase in [0,1).
+const BILGE_GEAR = preload("res://art/seamanship_bilge_pump.glb")
+const BILGE_FOOT := Vector3(-.42,1.68908,2.52)
+const BILGE_PIVOT := Vector3(-.27,.96,0.)
+const BILGE_ARM := .27
+const BILGE_LINK := .18
+var pump_gear:Node3D
+var pump_brake:MeshInstance3D
+var pump_link:MeshInstance3D
+var pump_spear:MeshInstance3D
+var _bilge_last_phase := -1.
+
+# Leave the normal ship mesh and its material bindings completely alone until
+# the first actual leak. Only one 1104-triangle finish is replaced; no copy
+# of the combined deck, standing rig, spars or fittings is made.
+const BOW_SHELL_PATH := "res://art/embodiment_bow_shell.res"
+var _baked_ship: MeshInstance3D
+var _split_shell: MeshInstance3D
+var _closed_bottom: ShaderMaterial
+var _bottom_surface := -1
+var _bow_open := 0.
+
 const RUDDER = preload("res://art/expanse_rudder.glb")
 const RUDDER_STATION := 9.985
 const MAX_RUDDER_ANGLE := 32.0 * PI / 180.0
@@ -55,6 +86,9 @@ class Mast:
     var main: Fabric
     var top: Fabric
     var boom_mesh: MeshInstance3D
+    var boom_jaws: Node3D
+    var jaw_rest: Transform3D
+    var tack_lashing: MeshInstance3D
     var gaff: MeshInstance3D
     var peak_lift: MeshInstance3D
     var throat_lift: MeshInstance3D
@@ -89,7 +123,21 @@ class Jib:
     var sheets: Array[MeshInstance3D]=[]
     var thimble: MeshInstance3D
     var rolled: MeshInstance3D
+    var loose_root: Node3D
+    var recovered: MultiMesh
+    var corner: Node3D
+    var cord:=PackedVector3Array()
+    var old_cord:=PackedVector3Array()
+    var lengths:=PackedFloat32Array()
+    var last_t:=-1.
+    var credit:=0.
+    var stowed:=false
+    var stowed_set:=0.
+    var last_set:=1.
 
+var _sail_stage := 0
+var _rudder_factor := 1.
+var _damaged_canvas := {}
 var rudder_blade: Node3D
 var finishes: Array[ShaderMaterial]=[]
 var running: Array[ShaderMaterial]=[]
@@ -106,11 +154,13 @@ var gaff_shape: CylinderMesh
 var sheave_shape: SphereMesh
 var sheet_shape: CylinderMesh
 var _last_storm:float = -1.
+var _contact_heights:=PackedByteArray()
+var _fallen_tube:CylinderMesh
 
 func _ready() -> void:
     name = "Aurora"
     _prepare_finishes()
-    _baked(self,SHIP,"Hull and standing rigging")
+    _baked_ship = _baked(self,SHIP,"Hull and standing rigging")
     # The hull loft includes the fixed sternpost. Only the blade, its straps
     # and pintles turn; the two gudgeons stay on the post at full helm.
     var rudder_gear := RUDDER.instantiate() as Node3D
@@ -118,6 +168,7 @@ func _ready() -> void:
     rudder_gear.position.z = RUDDER_STATION
     add_child(rudder_gear)
     rudder_blade = rudder_gear.get_node("RudderBlade")
+    _build_bilge_pump()
     cloth_grid = _grid(72,64)
     loop_shape = TorusMesh.new()
     loop_shape.outer_radius = 1.
@@ -196,16 +247,17 @@ func _add_mesh(parent:Node3D,mesh:Mesh,title:String) -> MeshInstance3D:
     parent.add_child(obj)
     return obj
 
-func _grid(nx:int,ny:int) -> ArrayMesh:
+func _grid(nx:int,ny:int,loss:int=0,layout:int=0) -> ArrayMesh:
     var row:=nx+1
     var xyz:=PackedVector3Array()
     var uv:=PackedVector2Array()
     var normals:=PackedVector3Array()
     var indices:=PackedInt32Array()
     for j in (ny+1):
+        var b:=float(j)/ny
+        var edge:=_torn_leech(b,loss,layout) if loss>0 else 1.
         for i in (nx+1):
-            var a:=float(i)/nx
-            var b:=float(j)/ny
+            var a:=float(i)/nx*edge
             xyz.push_back(Vector3(0,b,a))
             normals.push_back(Vector3.LEFT)
             uv.push_back(Vector2(a,b))
@@ -221,6 +273,188 @@ func _grid(nx:int,ny:int) -> ArrayMesh:
     var mesh:=ArrayMesh.new()
     mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
     return mesh
+
+# Boundary of the surviving sail in its original bolt coordinates. A tear
+# enters from the leech, opens along the weave, then joins another missing
+# panel. No alpha discard, extra shader, fake overlay or new draw call.
+func _torn_leech(v:float,stage:int,layout:int) -> float:
+    var k:=float(layout)
+    var centre:=.49+.10*sin(2.7*k+.4)
+    var h:=.17+.015*cos(k)
+    var tooth:=.026*sin(v*67.+3.*k)+.015*sin(v*139.-k)
+    var gash:=1.-smoothstep(.014,h,absf(v-centre)+tooth*.44)
+    var missing:=.26*gash
+    if stage>=2:
+        var upper:=1.-smoothstep(.085,.225,absf(v-(.78-.04*cos(k)))+tooth)
+        var lower:=1.-smoothstep(.043,.17,absf(v-(.235+.04*sin(k)))+tooth*.75)
+        missing=maxf(.59*gash,maxf(.51*upper,.40*lower))
+    if stage>=3:
+        # The leech and clew have carried away. A strip below the gaff and
+        # ragged pennants still hang off the luff; the rig has no taut belly.
+        var head_strip:=smoothstep(.92,.996,v)
+        var tongue:=1.-smoothstep(.005,.055,absf(v-(.69+.046*sin(k)))+tooth*.34)
+        var remnant:=.13+.11*sin(7.*v+k)*sin(7.*v+k)+tooth+.16*tongue
+        missing=maxf(missing,1.-lerpf(remnant,.88,head_strip))
+    return clampf(1.-missing,.062,1.)
+
+func _ripped_mesh(stage:int,layout:int) -> ArrayMesh:
+    if stage==0: return cloth_grid
+    var key:=stage*8+layout
+    if not _damaged_canvas.has(key):
+        _damaged_canvas[key]=_grid(34,44,stage,layout)
+    return _damaged_canvas[key]
+
+# Approach this grip from *forward* of the aft coachroof. Coordinates are
+# ship-local, so nothing is reparented during heel or floating-origin shifts.
+func bilge_interaction_point() -> Vector3:
+    return Vector3(-1.43,1.65011,2.03)
+
+func bilge_prompt_point() -> Vector3:
+    return BILGE_FOOT+Vector3(-.75,1.42,0.)
+
+func bilge_keepout_rect() -> Rect2:
+    # Physical sweep plus shoulder clearance; aft half overlaps the existing
+    # fixed coachroof keepout. Never replace the real deck's walkable mask.
+    return Rect2(-1.76,2.20,1.71,.50)
+
+func _build_bilge_pump() -> void:
+    pump_gear=BILGE_GEAR.instantiate() as Node3D
+    pump_gear.name="BilgePump"
+    pump_gear.position=BILGE_FOOT
+    add_child(pump_gear)
+    pump_brake=pump_gear.get_node("PumpBrake")
+    pump_link=pump_gear.get_node("PumpLink")
+    pump_spear=pump_gear.get_node("PumpSpear")
+    pump_brake.position=BILGE_PIVOT
+    for mesh in [pump_link,pump_spear]:
+        # Sub-3 cm metalwork vanishes before it aliases in exterior shots.
+        mesh.visibility_range_end=28.
+        mesh.visibility_range_end_margin=3.
+    _bilge_pose(0.)
+
+func _bilge_pose(phase:float) -> void:
+    if not is_finite(phase): return
+    var p:=fposmod(phase,1.)
+    if is_equal_approx(_bilge_last_phase,p): return
+    _bilge_last_phase=p
+    # Exactly 240 mm stroke between dead centres. The upper pin follows an
+    # arc; its 180 mm connecting fork must tilt, not scale or clip the spear.
+    var angle:=asin((.12/BILGE_ARM)*cos(TAU*p))
+    pump_brake.rotation.z=angle
+    var pin:=BILGE_PIVOT+Vector3(BILGE_ARM*cos(angle),BILGE_ARM*sin(angle),0.)
+    var low:=Vector3(0.,pin.y-sqrt(BILGE_LINK*BILGE_LINK-pin.x*pin.x),0.)
+    pump_spear.position=low
+    pump_link.position=low
+    pump_link.rotation.z=atan2(-pin.x,pin.y-low.y)
+
+func _open_bow(fraction:float) -> void:
+    if fraction==_bow_open: return
+    _bow_open=fraction
+    if fraction<=0.:
+        if _split_shell!=null:
+            _split_shell.visible=false
+            _baked_ship.set_surface_override_material(_bottom_surface,finishes[6])
+        return
+    if _split_shell==null:
+        _bottom_surface=SHIP.surface_find_by_name("6")
+        _split_shell=_baked(self,load(BOW_SHELL_PATH) as ArrayMesh,"Sprung port bow shell")
+        # Keep all other packed surfaces of the 21.5m schooner on their original
+        # shared buffers. Collapse ONLY the replaced lower shell before raster:
+        # no depth, shadow, alpha overdraw, or opaque skin behind the open split.
+        var dormant:=Shader.new()
+        dormant.code="shader_type spatial; void vertex(){POSITION=vec4(2.0,2.0,2.0,1.0);}"
+        _closed_bottom=ShaderMaterial.new()
+        _closed_bottom.shader=dormant
+    if not _split_shell.visible or _baked_ship.get_surface_override_material(_bottom_surface)!=_closed_bottom:
+        _baked_ship.set_surface_override_material(_bottom_surface,_closed_bottom)
+        _split_shell.visible=true
+    _split_shell.set_blend_shape_value(0,fraction)
+
+# The collision apron is never loaded or drawn on an undamaged, unused ship.
+const MAT_PATH := "res://art/damagecontrol_mat.glb"
+const MAT_KEYS := [0.,.11,.22,.33,.44,.55,.65,.73,.82,.91,1.]
+var _apron:MeshInstance3D
+var _apron_pose := 0.
+
+func mat_interaction_point() -> Vector3:
+    return Vector3(-.68,2.414493,-8.20)
+
+func mat_prompt_point() -> Vector3:
+    return Vector3(-1.2425,2.87,-8.20)
+
+func _haul_apron(fraction:float) -> void:
+    if not is_finite(fraction): return
+    var p:=clampf(fraction,0.,1.)
+    if p==_apron_pose:return
+    _apron_pose=p
+    if p<=0.:
+        if _apron!=null:_apron.visible=false
+        return
+    if _apron==null:
+        var rig:Node3D=(load(MAT_PATH) as PackedScene).instantiate()
+        rig.name="Port bow collision mat"
+        add_child(rig)
+        _apron=rig if rig is MeshInstance3D else rig.find_children("*","MeshInstance3D",true,false)[0]
+        # Imported bounds default to the rolled-up form. Include entire pull
+        # under the keel so the deployed sheet never disappears mid-voyage.
+        for i in _apron.mesh.get_surface_count():
+            var src:=_apron.mesh.surface_get_material(i) as StandardMaterial3D
+            if src==null or src.resource_name=="Tarred hemp":continue
+            var flax:=src.duplicate() as StandardMaterial3D
+            flax.albedo_texture=LINEN
+            flax.normal_enabled=true;flax.normal_texture=LINEN_NORMAL;flax.normal_scale=.4
+            _apron.set_surface_override_material(i,flax)
+        _apron.custom_aabb=AABB(Vector3(-2.1,-2.9,-10.1),Vector3(4.2,6.1,3.1))
+    _apron.visible=true
+    var hi:=1
+    while hi<MAT_KEYS.size()-1 and p>float(MAT_KEYS[hi]):hi+=1
+    var t:=inverse_lerp(float(MAT_KEYS[hi-1]),float(MAT_KEYS[hi]),p)
+    for i in MAT_KEYS.size()-1:
+        var weight:=t if i==hi-1 else (1.-t if i==hi-2 else 0.)
+        if _apron.get_blend_shape_value(i)!=weight:_apron.set_blend_shape_value(i,weight)
+
+func apply_damage(state) -> void:
+    var hauled=state.get("mat_progress")
+    if hauled!=null:_haul_apron(float(hauled))
+    # Same aggregate opening as the pressure-driven flow solver: port is a
+    # representative bow seam, not a claim that the solver resolves each side.
+    if state.has_method("breach_area_m2"):
+        _open_bow(clampf(float(state.breach_area_m2())/.125,0.,1.))
+
+    # Physics advances phase only while a sailor operates the brake. Pausing,
+    # walking away or a dry stroke never manufactures water in the renderer.
+    var phase=state.get("pump_phase")
+    if phase!=null and pump_gear!=null: _bilge_pose(float(phase))
+    # State belongs to seamanship simulation; never sample a second random
+    # failure, mutate gameplay, or multiply the sail-force calculation here.
+    _rudder_factor=clampf(float(state.steering_factor()),0.,1.)
+    var stage:=clampi(int(state.stage(state.sail)),0,3)
+    if stage==_sail_stage: return
+    if stage==3:
+        for jib in jibs:
+            # A furled corner is at its stay, not flying over the foredeck.
+            jib.stowed=jib.last_set<.045
+            jib.stowed_set=jib.last_set
+    else:
+        for jib in jibs:
+            jib.last_t=-1.
+            jib.stowed=false
+            jib.loose_root.visible=false
+            jib.thimble.visible=true
+    _sail_stage=stage
+    for i in masts.size():
+        masts[i].main.mesh.mesh=_ripped_mesh(stage,i)
+        masts[i].top.mesh.mesh=_ripped_mesh(stage,2+i)
+    for i in jibs.size():
+        jibs[i].sail.mesh.mesh=_ripped_mesh(stage,2+(i%2))
+
+func set_rig_quality(profile:int) -> void:
+    if pump_gear!=null:
+        for mesh in [pump_link,pump_spear]:
+            mesh.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if profile==0 else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+    for mast in masts:
+        mast.boom_jaws.visible=profile>0
+        mast.tack_lashing.visible=profile>0
 
 func _sail(parent:Node3D,title:String,kind:int,depth:float,strips:float,phase:float) -> Fabric:
     var panel:=Fabric.new()
@@ -350,6 +584,16 @@ func _mast(idx:int) -> void:
     rig.main=_sail(rig.mount,"Gaff sail",0,w*.131,float(rig.bays),.856+idx*1.977)
     rig.top=_sail(rig.mount,"Topsail",1,w*.104,8. if main else 6.,1.47+idx*.791)
     rig.gaff=_line(rig.mount,2)
+    rig.boom_jaws=BOOM_JAWS.instantiate() as Node3D
+    rig.boom_jaws.name="Boom jaws and parrel"
+    # Exact centreline of the original tapered boom in tools/hull/loft.mjs.
+    rig.jaw_rest=Transform3D(Basis(Vector3.RIGHT,-atan2(float(v[4])+.019,w+.46)),Vector3(0,y-.099,0))
+    rig.tack_lashing=_line(rig.mount,4)
+    rig.tack_lashing.name="Tack lashing"
+    rig.tack_lashing.visibility_range_end=28.
+    rig.mount.add_child(rig.boom_jaws)
+    for hardware in rig.boom_jaws.find_children("*","MeshInstance3D",true,false):
+        hardware.visibility_range_end=28.
     rig.peak_lift=_line(rig.mount)
     rig.throat_lift=_line(rig.mount)
     rig.throat_rope=_line(rig.mount)
@@ -406,6 +650,10 @@ func _jib(idx:int) -> void:
     jib.clew=Vector3(0,height,-9.54+3.262*delta)
     jib.sail=_sail(self,"Headsail "+str(idx+1),2,1.324-.398*delta,9.-idx,idx*1.223)
     jib.rolled=_add_mesh(self,furled_shape,"Wrapped staysail")
+    jib.loose_root=Node3D.new()
+    jib.loose_root.name="Lost headsail clew "+str(idx+1)
+    jib.loose_root.visible=false
+    add_child(jib.loose_root)
     jib.thimble=_sheave(self)
     jib.thimble.scale=Vector3(.133,.181,.137)
     for side in 2:
@@ -507,13 +755,142 @@ func _sheet_tackle(mast:Mast) -> void:
     var exit_point:=lo_pin-lx-axis*sin(turn)*SHEAVE_RADIUS-across*cos(turn)*SHEAVE_RADIUS
     _span(mast.sheet_tail,exit_point,mast.winch,SHEET_RADIUS)
 
+# The old rig kept its thimble and two sheets hanging at an empty UV corner
+# when a sail blew out. Here the reinforced corner leaves with the sheets.
+# Each pair is one twelve-segment rope with a heavy point at the cringle.
+# Both fairleads remain fixed in the hull's frame, even on origin rebases.
+func _jib_lead(i:int,sgn:float)->Vector3:
+    return _rail(-10.77+20.95*float(3+i)/24.,sgn)+Vector3.UP*.633
+
+func _prepare_loose(j:Jib) -> void:
+    if j.recovered!=null:return
+    if _contact_heights.is_empty():
+        _contact_heights=Marshalls.base64_to_raw(FOREDECK.BYTES).decompress(FOREDECK.NX*FOREDECK.NZ,FileAccess.COMPRESSION_DEFLATE)
+    if not _fallen_tube:
+        _fallen_tube=_pole(8)
+        _fallen_tube.cap_top=false;_fallen_tube.cap_bottom=false
+        _fallen_tube.material=running[0]
+    j.corner=BLOWN_CORNER.instantiate()
+    j.loose_root.add_child(j.corner)
+    j.recovered=MultiMesh.new()
+    j.recovered.transform_format=MultiMesh.TRANSFORM_3D
+    j.recovered.mesh=_fallen_tube
+    j.recovered.instance_count=SHEET_HALVES*2
+    var lines:=MultiMeshInstance3D.new()
+    lines.name="Two slack sheets"
+    lines.multimesh=j.recovered
+    lines.custom_aabb=AABB(Vector3(-14.,-11.,-24.),Vector3(28.,22.,29.))
+    lines.set_instance_shader_parameter("sag_ratio",0.)
+    j.loose_root.add_child(lines)
+    j.cord.resize(SHEET_HALVES*2+1)
+    j.old_cord.resize(j.cord.size())
+    j.lengths.resize(j.cord.size()-1)
+
+func _drop_clew(j:Jib,t:float,i:int) -> void:
+    _prepare_loose(j)
+    var left:=_jib_lead(i,1.);var right:=_jib_lead(i,-1.)
+    # Use the last drawn, actual positions, not the intact FULL-hoist preset.
+    var eye:=j.thimble.position
+    for n in j.cord.size():
+        var half:=0 if n<=SHEET_HALVES else 1
+        var f:=float(n if half==0 else n-SHEET_HALVES)/SHEET_HALVES
+        var l:Vector3=left if half==0 else eye
+        var r:Vector3=eye if half==0 else right
+        var pos:=l.lerp(r,f)
+        var chord:=l.distance_to(r)
+        var along:=(r-l).normalized()
+        var gravity:=global_transform.basis.inverse()*Vector3.DOWN
+        var sag:float=j.sheets[half].get_instance_shader_parameter("sag_ratio")
+        pos+=(gravity-along*gravity.dot(along))*minf(.48,chord*sag)*4.*f*(1.-f)
+        j.cord[n]=pos;j.old_cord[n]=pos
+        if n>0:j.lengths[n-1]=maxf(.0001,pos.distance_to(j.cord[n-1]))
+    j.last_t=t;j.credit=0.
+    j.thimble.visible=false
+    j.loose_root.visible=true
+    for line in j.sheets:line.visible=false
+
+func _foredeck_top(p:Vector3)->float:
+    var ix:=roundi((p.x-FOREDECK.X)/FOREDECK.STEP)
+    var iz:=roundi((p.z-FOREDECK.Z)/FOREDECK.STEP)
+    if ix<0 or ix>=FOREDECK.NX or iz<0 or iz>=FOREDECK.NZ:return -100.
+    var b:=int(_contact_heights[iz*FOREDECK.NX+ix])
+    return FOREDECK.BASE+(b-1)*FOREDECK.QUANT if b>0 else -100.
+
+func _loose_step(j:Jib,down:Vector3) -> void:
+    var end:=j.cord.size()-1
+    for n in range(1,end):
+        var p:=j.cord[n];var prev:=j.old_cord[n];j.old_cord[n]=p
+        # Damped in air, more traction at wood contact. Time is simulation
+        # time (never render delta), so scene pause cannot uncoil a sheet.
+        var on_deck:=absf(p.y-_foredeck_top(p)-SHEET_RADIUS_JIB)<.037
+        var drag:=.74 if on_deck else .994
+        j.cord[n]=p+(p-prev)*drag+down*(9.81*SHEET_STEP*SHEET_STEP)
+    # Alternating over-relaxation keeps segment elongation bounded without
+    # building rope joints, rigid bodies, or sub-stepping the whole scene.
+    for rep in 10:
+        for step in end:
+            var a:=step if rep%2==0 else end-1-step
+            var b:=a+1
+            var d:=j.cord[b]-j.cord[a]
+            var length:=maxf(.00001,d.length())
+            var wa:=0. if a==0 else (.33 if a==SHEET_HALVES else 1.)
+            var wb:=0. if b==end else (.33 if b==SHEET_HALVES else 1.)
+            var c:=d*(1.34*(length-j.lengths[a])/(length*(wa+wb)))
+            if a>0:j.cord[a]+=c*wa
+            if b<end:j.cord[b]-=c*wb
+        for n in range(1,end):
+            var p:=j.cord[n]
+            var floor_y:=_foredeck_top(p)+SHEET_RADIUS_JIB
+            if p.y>=floor_y:continue
+            # Catches deck, forehatch, cap rail and windlass from their real
+            # triangle-top field. Don't jump onto a higher rail from below.
+            var old:=j.old_cord[n]
+            var old_top:=_foredeck_top(old)+SHEET_RADIUS_JIB
+            if old.y<floor_y-.09 and old_top<floor_y-.10:
+                p.x=old.x;p.z=old.z;p.y=maxf(p.y,old_top)
+            else:
+                p.y=floor_y
+            j.cord[n]=p
+
+func _draw_loose(j:Jib,t:float,i:int) -> void:
+    if j.last_t<0.:_drop_clew(j,t,i)
+    # Retain a proper fixed-step remainder at both 30 and 60 presented FPS.
+    # A discontinuous clock seek does NOT cause a many-second mass catch-up.
+    var elapsed:=t-j.last_t
+    if elapsed<0.:elapsed=0.;j.credit=0.
+    j.last_t=t
+    j.credit+=minf(elapsed,.20)
+    var down:Vector3=(global_transform.basis.inverse()*Vector3.DOWN).normalized()
+    var steps:=mini(12,floori((j.credit+.0000001)/SHEET_STEP))
+    for _n in steps:_loose_step(j,down)
+    j.credit=maxf(0.,j.credit-steps*SHEET_STEP)
+    var p:=j.cord[SHEET_HALVES]
+    j.corner.position=p
+    # The cringle is oriented by the two legs. The torn patch settles flat
+    # against wood; when hanging outside the rail, hang it from the eye.
+    var axis:Vector3=j.cord[SHEET_HALVES+1]-j.cord[SHEET_HALVES-1]
+    var yaw:=atan2(-axis.z,axis.x)
+    var floor_y:=_foredeck_top(p)
+    var drop:=smoothstep(.09,.53,p.y-floor_y)
+    j.corner.rotation=Vector3(lerpf(0.,1.20,drop),yaw,0.)
+    for n in j.lengths.size():
+        var a:=j.cord[n];var b:=j.cord[n+1];var d:=b-a
+        var y:=d.normalized()
+        var across:=(Vector3.FORWARD if absf(y.z)<.85 else Vector3.RIGHT).cross(y).normalized()
+        if y.length_squared()<.5:y=Vector3.UP;across=Vector3.RIGHT
+        # Tiny overlap avoids cracks at segment joints; the centreline tests
+        # use the actual physical endpoints rather than the flared endcaps.
+        var tr:=Transform3D(Basis(across*SHEET_RADIUS_JIB,y*(d.length()+.006),across.cross(y)*SHEET_RADIUS_JIB),(a+b)*.5)
+        j.recovered.set_instance_transform(n,tr)
+
 func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:float,storm:float) -> void:
-    rudder_blade.rotation.y=clampf(rudder,-1.,1.)*MAX_RUDDER_ANGLE
+    rudder_blade.rotation.y=clampf(rudder,-1.,1.)*MAX_RUDDER_ANGLE*_rudder_factor
     var full:=.041+.959*smoothstep(.0,.724,trim)
     var tops:=smoothstep(.724,1.,trim)
     var wind:=clampf(lateral,-1.,1.)
     # Navigation now supplies signed pressure and the actual inertial boom
     # angle. Do not depower a dead run just because the ensign points forward.
+    var canvas_wind:float=wind*DAMAGE_PRESSURE[_sail_stage]
     var eased:=boom
     for i in masts.size():
         var mast:=masts[i]
@@ -533,10 +910,16 @@ func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:f
         var rake:=lerpf(atan2(foot_axis.y,foot_axis.z),atan2(spar_axis.y,spar_axis.z),smoothstep(.041,1.,full))
         var gaff_b:=gaff_a+Vector3(0,sin(rake),cos(rake))*spar_axis.length()
         var end:=gaff_a.lerp(mast.head,tops)
-        mast.main.shape(mast.foot,lower_corner,gaff_a,gaff_b,full,wind,t,storm)
-        mast.top.shape(gaff_a,gaff_b,end,end,tops,wind,t,storm)
+        mast.main.shape(mast.foot,lower_corner,gaff_a,gaff_b,full,canvas_wind,t,storm)
+        mast.top.shape(gaff_a,gaff_b,end,end,tops,canvas_wind,t,storm)
         var tip:=gaff_b+(gaff_b-gaff_a).normalized()*.188
         _span(mast.gaff,gaff_a,tip,.122)
+        # Independent of hoist. Both the timber jaws and tack lashing stay
+        # seated on the baked boom as its topping lift comes up in a tack.
+        if mast.boom_jaws.visible:
+            mast.boom_jaws.transform=mast.boom_mesh.transform*mast.jaw_rest
+            var bail:=mast.boom_jaws.transform*TACK_BAIL
+            _span(mast.tack_lashing,bail,mast.foot,.011)
         _span(mast.peak_lift,mast.head,tip,.019)
         _lace(mast,lower_corner,gaff_a,gaff_b,lift)
         # The peak halyard pulls on two straps around the gaff. Its block
@@ -555,20 +938,25 @@ func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:f
         var jib:=jibs[i]
         var span:Vector2=HEADSAIL_SET[i]
         var unfurl:=smoothstep(span.x,span.y,trim)
+        if _sail_stage==3 and jib.stowed:unfurl=minf(unfurl,jib.stowed_set)
+        jib.last_set=unfurl
         var swing:=eased*(.405-.041*i)+wind*(.126-.021*i)
         var clew:=jib.foot+(jib.clew-jib.foot).rotated(Vector3.UP,swing)*unfurl
         clew.y+=unfurl*(.039+.061*storm)*sin(2.06*t+i*.754)
-        jib.sail.shape(jib.foot,clew,jib.head,jib.head,unfurl,wind,t,storm)
+        jib.sail.shape(jib.foot,clew,jib.head,jib.head,unfurl,canvas_wind,t,storm)
         # The remaining canvas winds onto the stay. Its rolled radius
         # follows the square root of the area still gathered there.
-        _span(jib.rolled,jib.foot,jib.head,.021+.084*sqrt(1.-unfurl))
+        var rolled_canvas:float=ROLLED_REMAINDER[_sail_stage]
+        _span(jib.rolled,jib.foot,jib.head,.021+.084*sqrt(1.-unfurl)*rolled_canvas)
+        if _sail_stage==3 and not jib.stowed:
+            _draw_loose(jib,t,i)
+            continue
         jib.thimble.position=clew
         for j in 2:
             var sign_x:float=1. if j==0 else -1.
             var line:=jib.sheets[j]
             # Lead to the cap rail at a stanchion ahead of the foremast.
-            var station:float=-10.77+20.95*float(3+i)/24.
-            var lead:=_rail(station,sign_x)+Vector3.UP*.633
+            var lead:=_jib_lead(i,sign_x)
             _span(line,clew,lead,.016)
             # Preserve bounded, load-dependent curvature with exact eyes.
             var eased_sheet := smoothstep(-.65, .74, -sign_x * wind)

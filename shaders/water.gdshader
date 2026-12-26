@@ -6,6 +6,7 @@ render_mode cull_disabled, fog_disabled, ambient_light_disabled, specular_disabl
 varying vec2 offshore_parcel; // suspended loading, regional optical response
 uniform vec3 offshore_optical_gradient; // regional value and its local x/z gradient (per metre)
 #include "res://shaders/swell.gdshaderinc"
+#include "res://shaders/foundation_sea_glitter.gdshaderinc"
 
 uniform sampler3D swells : filter_linear, repeat_enable;
 uniform sampler3D chop : filter_linear, repeat_enable;
@@ -16,6 +17,7 @@ uniform sampler3D normals_c : filter_linear, repeat_enable;
 uniform sampler2D detail : filter_linear_mipmap, repeat_enable;
 uniform sampler2D mirror : filter_linear, repeat_disable;
 uniform bool use_mirror=true;
+uniform bool spectral_glitter=false; // High only; Economy/Balanced keep the original glint
 uniform vec3 phase;
 uniform vec3 intensity;
 uniform float clock;
@@ -216,7 +218,8 @@ void fragment(){
  float slope_scale=1.303-clamp(breaking,-.185,.319)*1.26;
  slopes+=(wave_slope+wash.xy)*slope_scale;
  vec3 N=normalize(vec3(-slopes.x,slope_scale,-slopes.y));
- N=normalize(mix(N,vec3(0.,1.,0.),.88*smoothstep(145.,1800.,dist)));
+ float flatten=.88*smoothstep(145.,1800.,dist);
+ N=normalize(mix(N,vec3(0.,1.,0.),flatten));
  vec3 R=reflect(-eye,N);
  float NoV=clamp(dot(N,eye),.003,1.);
  float NoL=clamp(dot(N,to_sun),0.,1.);
@@ -281,9 +284,20 @@ void fragment(){
  // this pixel. Unresolved wavelets broaden the sun path instead of blinking.
  vec3 dx=dFdx(N), dy=dFdy(N);
  float variance=min(.009,.35*(dot(dx,dx)+dot(dy,dy)));
- float unresolved=.00085*(1.-band_c)*nearfield+.00055*(1.-band_b)*medium;
- float spread=.000395+min(.0034,dist*.000008)+.00068*storm+variance+unresolved;
- float distribution=spread/(3.14159*pow(1.-NoH*NoH*(1.-spread),2.));
+ float distribution;
+ if(spectral_glitter){
+  // Transfer lost spectral variance into the glint; no extra texture reads.
+  // 1-flatten is the small-slope approximation of the final normal blend.
+  vec3 retained=(1.-flatten)*vec3(band_a,band_b*medium,band_c*nearfield);
+  vec3 gain=intensity*vec3(.868,.727,.53*slick)/slope_scale;
+  float floor_width=.000395+min(.0034,dist*.000008)+.00068*storm+variance;
+  distribution=sea_glitter_ndf(N,H,sea_glitter_width(gain,retained,floor_width));
+ }else{
+  // Existing low-cost, isotropic path. This branch is uniform for the draw.
+  float unresolved=.00085*(1.-band_c)*nearfield+.00055*(1.-band_b)*medium;
+  float spread=.000395+min(.0034,dist*.000008)+.00068*storm+variance+unresolved;
+  distribution=spread/(3.14159*pow(1.-NoH*NoH*(1.-spread),2.));
+ }
  float solar=(.027+.27*pow(1.-max(.01,dot(eye,H)),5.))*distribution;
  solar*=smoothstep(-.11,.067,dot(N,to_sun))*(1.-storm)*(1.-shadow);
  solar+=.133*pow(NoH,56.)*scatter*(1.-storm);
