@@ -31,6 +31,26 @@ func setup(ship) -> void:
 	ship.finishes[9].set_shader_parameter("deck_fronts",texture)
 	ship.finishes[9].set_shader_parameter("deck_wash_active",false)
 
+# Stance loads an area of deck, not a single shader pixel. Interpolate the
+# physical wet front between actual hull stations and integrate a narrow sole
+# patch at its edge. Output: coverage by free film and by retained damp teak.
+func sole_cover(p:Vector2)->Vector2:
+	if not active or rail.size()!=2*STATIONS or p.y<STEM or p.y>STERN:return Vector2.ZERO
+	var along:=(p.y-STEM)/(STERN-STEM)*(STATIONS-1)
+	var a:=clampi(floori(along),0,STATIONS-2)
+	var u:=along-a
+	if p.x<lerpf(rail[a].x,rail[a+1].x,u) or p.x>lerpf(rail[STATIONS+a].x,rail[STATIONS+a+1].x,u):return Vector2.ZERO
+	var result:=Vector2.ZERO
+	for side in 2:
+		var k:=side*STATIONS+a
+		var sign_x:=float(side*2-1)
+		var rail_dist:=lerpf(absf(rail[k].x),absf(rail[k+1].x),u)+DRY_MARGIN-sign_x*p.x
+		var water:=lerpf(film[k],film[k+1],u)
+		var timber:=lerpf(damp[k],damp[k+1],u)
+		# About a handbreadth from the first wetted edge to full sole contact.
+		result=result.max(Vector2(smoothstep(-.055,.055,water-rail_dist),smoothstep(-.055,.055,timber-rail_dist)))
+	return result
+
 # A finite runout rather than a full fluid solver. Local entry speed follows
 # the available gravity head; deck camber and a low rail oppose uphill flow.
 # Once disconnected from the sea the free film drains before the timber dries.
