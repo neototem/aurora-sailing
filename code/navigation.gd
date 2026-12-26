@@ -160,6 +160,15 @@ func helm_readings() -> Dictionary:
 func air_velocity() -> Vector3:
 	return Vector3(sin(wind_dir),0.,-cos(wind_dir))*wind
 
+# Full-wheel yaw rate, shared by the physical helm and the pilot. At slow
+# speed a loaded rig can help complete a tack. Torn cloth loses that moment
+# in the same proportion as sail drive, without disabling a coasting rudder.
+func helm_rate() -> float:
+	var steerage := speed/(speed+1.45)
+	var rig_assist := .024*canvas*float(damage.drive_factor())*smoothstep(1.,7.,wind)*(1.-steerage)
+	var rudder_rate := .047*speed*lerpf(.53,1.,steerage)
+	return (rudder_rate+rig_assist)*float(damage.steering_factor())
+
 func select_weather(id:int,instant := false) -> void:
 	climate.set_automatic(false)
 	weather = clampi(id,0,2)
@@ -267,16 +276,10 @@ func advance(dt:float, turn:float, hoist:float, ease:float = 0.) -> void:
 	speed = maxf(0.,(speed+inertial_step*force.x)/(1.+inertial_step*surge_drag))
 	_sway = (_sway+inertial_step*force.y)/(1.+inertial_step*(.42+.15*speed+1.18*absf(_sway)))
 
-	# Authority follows water flow at the rudder, not a fixed turn rate. A
-	# weak wind assist under canvas keeps slow-speed tacks recoverable.
+	# The steering stock and rig condition affect commanded yaw. The
+	# residual weather helm still comes from the actual lateral force.
 	var steerage := speed/(speed+1.45)
-	var wind_assist := .024*canvas*smoothstep(1.,7.,wind)*(1.-steerage)
-	# At low speed the boat still turns through a larger radius; counting
-	# water speed twice makes an entered light-air tack irrecoverable.
-	# Rate still goes to zero with through-water velocity (apart from
-	# the existing small rig assist), so the rudder cannot spin in place.
-	var rudder_rate := .047*speed*lerpf(.53,1.,steerage)
-	var commanded_yaw := rudder*(rudder_rate+wind_assist)*rudder_condition
+	var commanded_yaw := rudder*helm_rate()
 	var weather_helm := -.018*clampf(force.y,-1.,1.)*steerage
 	yaw_rate = lerpf(yaw_rate,commanded_yaw+weather_helm,1.-exp(-dt*(.72+.19*speed)))
 	var yaw_step := yaw_rate*dt

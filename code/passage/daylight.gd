@@ -120,10 +120,13 @@ func apply(sky,water:ShaderMaterial,mode:int,nav,flash:float,azimuth:float)->voi
 	if changed:
 		sky.time_id=-1
 		sky.previous_weather=-1.
+	# setup() reapplies the nearest preset as the weather changes. Restore
+	# the interpolated sun on the same frame to avoid a flash around dusk.
+	var old_weather:float=sky.previous_weather
 	sky.setup(current_mode,covered,water)
 	sky.storm_light(t,covered,flash,azimuth)
 	var mat_changed:bool=_last_material!=sky.sky_material
-	var update:=_last_time<0. or absf(t-_last_time)>.049 or mat_changed or changed
+	var update:bool=_last_time<0. or absf(t-_last_time)>.049 or mat_changed or changed or old_weather!=sky.previous_weather
 	if update:
 		if running:
 			_solar(sky,water,covered)

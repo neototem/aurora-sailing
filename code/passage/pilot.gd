@@ -54,7 +54,19 @@ func vector_to(nav)->Vector2:
 func bearing_to(nav)->float:
 	return fposmod(atan2(mark_x-nav.absolute_x(),nav.absolute_z()-mark_z),TAU)
 
+# Keep the plotted destination through a failure so it can be resumed
+# after repairs. A deliberate reef or a temporary lull is not a failure.
+func _check_gear(nav)->bool:
+	if nav.damage.steering_factor()<=.001:
+		disengage("Кермо пошкоджене")
+		return false
+	if nav.damage.drive_factor()<=.001:
+		disengage("Вітрила пошкоджені")
+		return false
+	return true
+
 func engage(nav)->void:
+	if not _check_gear(nav):return
 	active=true
 	alarm=""
 	arrived=false
@@ -143,9 +155,7 @@ func steer(nav,dt:float,manual:float)->float:
 		disengage()
 		return manual
 	if dt<=0.:return nav.rudder
-	if nav.damage.steering_factor()<=.001:
-		disengage("Кермо пошкоджене")
-		return manual
+	if not _check_gear(nav):return manual
 	_aim(nav,dt)
 	if not active:return manual
 	_error=wrapf(ordered-nav.heading,-PI,PI)
@@ -156,9 +166,7 @@ func steer(nav,dt:float,manual:float)->float:
 		_committed=true
 		_error=absf(_error)*_turn_sign
 	else:_committed=false
-	var steerage:float=nav.speed/(nav.speed+1.45)
-	var rate:float=.047*nav.speed*lerpf(.53,1.,steerage)+.024*nav.canvas*smoothstep(1.,7.,nav.wind)*(1.-steerage)
-	rate*=nav.damage.steering_factor()
+	var rate:float=nav.helm_rate()
 	var rudder_limit:=minf(.96,32.*maxf(.25,nav.damage.rudder)/maxf(1.,nav.speed*nav.speed))
 	if absf(_error)<.26 and rate>.02:
 		_integral=clampf(_integral+_error*dt*.086,-.052,.052)
