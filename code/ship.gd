@@ -25,6 +25,16 @@ var pump_link:MeshInstance3D
 var pump_spear:MeshInstance3D
 var _bilge_last_phase := -1.
 
+# Leave the normal ship mesh and its material bindings completely alone until
+# the first actual leak. Only one 1104-triangle finish is replaced; no copy
+# of the combined deck, standing rig, spars or fittings is made.
+const BOW_SHELL_PATH := "res://art/embodiment_bow_shell.res"
+var _baked_ship: MeshInstance3D
+var _split_shell: MeshInstance3D
+var _closed_bottom: ShaderMaterial
+var _bottom_surface := -1
+var _bow_open := 0.
+
 const RUDDER = preload("res://art/expanse_rudder.glb")
 const RUDDER_STATION := 9.985
 const MAX_RUDDER_ANGLE := 32.0 * PI / 180.0
@@ -150,7 +160,7 @@ var _fallen_tube:CylinderMesh
 func _ready() -> void:
     name = "Aurora"
     _prepare_finishes()
-    _baked(self,SHIP,"Hull and standing rigging")
+    _baked_ship = _baked(self,SHIP,"Hull and standing rigging")
     # The hull loft includes the fixed sternpost. Only the blade, its straps
     # and pintles turn; the two gudgeons stay on the post at full helm.
     var rudder_gear := RUDDER.instantiate() as Node3D
@@ -337,7 +347,35 @@ func _bilge_pose(phase:float) -> void:
     pump_link.position=low
     pump_link.rotation.z=atan2(-pin.x,pin.y-low.y)
 
+func _open_bow(fraction:float) -> void:
+    if fraction==_bow_open: return
+    _bow_open=fraction
+    if fraction<=0.:
+        if _split_shell!=null:
+            _split_shell.visible=false
+            _baked_ship.set_surface_override_material(_bottom_surface,finishes[6])
+        return
+    if _split_shell==null:
+        _bottom_surface=SHIP.surface_find_by_name("6")
+        _split_shell=_baked(self,load(BOW_SHELL_PATH) as ArrayMesh,"Sprung port bow shell")
+        # Keep all other packed surfaces of the 21.5m schooner on their original
+        # shared buffers. Collapse ONLY the replaced lower shell before raster:
+        # no depth, shadow, alpha overdraw, or opaque skin behind the open split.
+        var dormant:=Shader.new()
+        dormant.code="shader_type spatial; void vertex(){POSITION=vec4(2.0,2.0,2.0,1.0);}"
+        _closed_bottom=ShaderMaterial.new()
+        _closed_bottom.shader=dormant
+    if not _split_shell.visible or _baked_ship.get_surface_override_material(_bottom_surface)!=_closed_bottom:
+        _baked_ship.set_surface_override_material(_bottom_surface,_closed_bottom)
+        _split_shell.visible=true
+    _split_shell.set_blend_shape_value(0,fraction)
+
 func apply_damage(state) -> void:
+    # Same aggregate opening as the pressure-driven flow solver: port is a
+    # representative bow seam, not a claim that the solver resolves each side.
+    if state.has_method("breach_area_m2"):
+        _open_bow(clampf(float(state.breach_area_m2())/.125,0.,1.))
+
     # Physics advances phase only while a sailor operates the brake. Pausing,
     # walking away or a dry stroke never manufactures water in the renderer.
     var phase=state.get("pump_phase")
