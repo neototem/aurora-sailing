@@ -23,6 +23,13 @@ func run()->void:
 	var cam:=Camera3D.new();root.add_child(cam)
 	var a:=Pod.new();var b:=Pod.new();root.add_child(a);root.add_child(b)
 	var n:=Vessel.new();var n2:=Vessel.new();var surf:=Surface.new();var s2:=Surface.new()
+	var events_a:Array[Vector4]=[]
+	var events_b:Array[Vector4]=[]
+	a.surface_event.connect(func(point:Vector3,v:Vector3,size_m:float,tag:String):
+		ok(point.is_finite() and v.is_finite() and tag=="dolphin" and size_m>0.,"valid event")
+		events_a.append(Vector4(point.x+surf.shift.x,point.y,point.z+surf.shift.y,signf(v.y))))
+	b.surface_event.connect(func(point:Vector3,v:Vector3,_size_m:float,_tag:String):
+		events_b.append(Vector4(point.x,point.y,point.z,signf(v.y))))
 	a.step(n,surf,cam,2);b.step(n2,s2,cam,2)
 	var frames_up:=0;var peak:=-99.;var clear:=INF;var initial:=-1.;var max_rate:=0.;var origin_ok:=false;var pause_ok:=false;var lod_ok:=false
 	var repath:=Vector2.ZERO
@@ -57,6 +64,15 @@ func run()->void:
 			var old:=cam.position;cam.position+=Vector3(280.,0.,0.);a.step(n,surf,cam,0)
 			for o in a.bodies:ok(not o.visible,"far-LOD body cull")
 			cam.position=old;lod_ok=true
+	ok(events_a.size()>=16 and events_a.size()==events_b.size(),"surface-event count independent of refresh rate")
+	var polarity:=0.
+	for i in mini(events_a.size(),events_b.size()):
+		var hit:=events_a[i]
+		polarity+=hit.w
+		ok(hit.w!=0. and hit.distance_to(events_b[i])<.025,"same contact after rebase and pause")
+		ok(absf(hit.y-.34*sin(hit.x*.18+hit.z*.05))<.0001,"crossing anchored to local surface")
+	ok(polarity==0.,"every emergence paired with one re-entry")
+	print("Common dolphin wet/dry crossings ",events_a.size()," at 30 Hz and ",events_b.size()," at 120 Hz")
 	ok(initial>=31.9 and initial<33.,"natural first encounter")
 	ok(peak>.6 and peak<1.0 and frames_up>35,"breach resolved for multiple frames")
 	ok(clear>4.5,"hull clearance at surface")

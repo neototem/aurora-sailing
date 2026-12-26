@@ -37,8 +37,8 @@ func setup(sea:ShaderMaterial,bus:StringName)->void:
 	var quad:=QuadMesh.new()
 	quad.size=Vector2(2.,2.)
 	var rim:=PlaneMesh.new()
-	rim.subdivide_width=111
-	rim.subdivide_depth=13
+	rim.subdivide_width=207
+	rim.subdivide_depth=19
 	row.resize(LIMIT)
 	cells.resize(LIMIT)
 	var rand:=RandomNumberGenerator.new()
@@ -118,7 +118,7 @@ func cue(point:Vector3,velocity:Vector3,size:float,kind:String)->void:
 		plume.set_meta("life",2.65 if whale else 1.35)
 		var lip:=plume.get_node("Rim") as MeshInstance3D
 		lip.visible=tier>0
-		lip.set_meta("life",.98*sqrt(size) if velocity.y<0. else .6*sqrt(size))
+		lip.set_meta("life",.568*sqrt(size))
 		lip.material_override.set_shader_parameter("heave",.0)
 		for mat in [plume.material_override,lip.material_override]:
 			mat.set_shader_parameter("source_speed",velocity)
