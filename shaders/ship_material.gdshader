@@ -8,6 +8,8 @@ uniform float wet_weather = 0.0;
 uniform float lanterns=0.0;
 uniform sampler2D wash : filter_linear, repeat_disable;
 uniform bool has_wash = false;
+uniform sampler2D deck_fronts : filter_linear, repeat_disable;
+uniform bool deck_wash_active = false;
 uniform float sea_time = 0.;
 uniform float sun_bounce = 0.;
 uniform sampler2D grain : source_color,filter_linear_mipmap_anisotropic,repeat_enable;
@@ -15,6 +17,7 @@ uniform sampler2D bump : hint_normal,filter_linear_mipmap_anisotropic,repeat_ena
 uniform sampler2D wear : filter_linear_mipmap_anisotropic,repeat_enable;
 varying vec3 local;
 varying vec3 world;
+varying float deck_bed;
 
 void vertex(){
     if (drop > 0.) {
@@ -36,6 +39,15 @@ void vertex(){
         }
     }
     local = VERTEX;
+    deck_bed=0.;
+    if(surface_type==9){
+        // The cap's beading and the bed share the cedar finish in ship.res.
+        // Keep external beading on the outside waterline model.
+        float station=clamp((local.z+11.32)/21.50,0.,1.)-.554;
+        float sheer=1.821+4.60512*station*station+.221*smoothstep(2.,8.,local.z);
+        float bed_y=sheer-.266+.086*(1.-local.x*local.x/9.)+.008;
+        deck_bed=1.-step(.045,abs(local.y-bed_y));
+    }
     world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
 
@@ -130,7 +142,23 @@ void fragment(){
     float above=world.y;
     float tide=1.0-smoothstep(.12,1.25,above+(patina-.46)*.21);
     float sheen=0.;
-    if(has_wash){
+    if(surface_type==9 && deck_bed>.5){
+        // The outer skin can be awash while the bed behind the bulwark is
+        // dry. Salt reaches this material only from the corresponding rail.
+        tide=0.;
+        if(deck_wash_active){
+            float u=(clamp((local.z+11.32)/21.50,0.,1.)*16.+.5)/17.;
+            vec2 port=textureLod(deck_fronts,vec2(u,.25),0.).rg;
+            vec2 starboard=textureLod(deck_fronts,vec2(u,.75),0.).rg;
+            float edge=.026*(r-.5)+.035*(patina-.5);
+            vec2 inside=max(-local.x-port,local.x-starboard)+edge;
+            vec2 footprint=smoothstep(vec2(-.025),vec2(.082),inside);
+            // Rain still wets the bed independently; seawater lingers
+            // in open pores after runoff.
+            sheen=footprint.x;
+            tide=max(sheen,.56*footprint.y);
+        }
+    }else if(has_wash){
         vec2 sample_uv=vec2((clamp((local.z+11.32)/21.50,0.,1.)*47.+.5)/48.,
                             mix(.25,.75,smoothstep(-.34,.34,local.x)));
         vec2 heights=textureLod(wash,sample_uv,0.).rg;
@@ -190,7 +218,7 @@ void fragment(){
         float footprint=fwidth(wood_pos.x);
         float seam=(1.-smoothstep(.002,.009+footprint,joint))*(1.-smoothstep(.014,.069,footprint))*bed;
         float grain_wear=textureGrad(wear,cut*vec2(.41,1.71),dx*vec2(.41,1.71),dy*vec2(.41,1.71)).r-.647;
-        float water=max(tide,retention(wood_pos,grain_wear,plank,seam)*rain);
+        float water=max(sheen,retention(wood_pos,grain_wear,plank,seam)*rain);
         wet=max(tide,rain*(.37+.63*water));
         float soak=clamp(wet*(.68+.51*pore),0.,1.);
         c=mix(c,c*vec3(.63,.59,.54),soak);
