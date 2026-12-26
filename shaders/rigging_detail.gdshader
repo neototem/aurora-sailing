@@ -7,6 +7,9 @@ render_mode cull_back, diffuse_burley, specular_schlick_ggx;
 uniform int line_type = 0; // 0: hemp, 1: wire runner, 2: served lanyard
 uniform float wet_weather : hint_range(0.0, 1.0) = 0.0;
 instance uniform float sag_ratio : hint_range(0.0, 0.08) = 0.009;
+// The four bights per mast use this same tube grid and physical lay material.
+// Bending on the existing grid avoids dynamic meshes when the sheet pays out.
+instance uniform float bend_radians : hint_range(0.0, 3.3) = 0.0;
 varying float arc_m;
 varying float length_m;
 varying float radius_m;
@@ -19,33 +22,45 @@ vec3 transport(vec3 v, vec3 tangent) {
     return v + cross(a, v) + cross(a, cross(a, v)) / (1.0 + tangent.y);
 }
 void vertex() {
-    vec3 scale_m = max(vec3(length(MODEL_MATRIX[0].xyz),
-                            length(MODEL_MATRIX[1].xyz),
-                            length(MODEL_MATRIX[2].xyz)), vec3(0.00001));
-    float chord = scale_m.y;
-    float u = clamp(VERTEX.y + 0.5, 0.0, 1.0);
-    // Gravity projected into the plane normal to the chord. A vertical,
-    // tight halyard cannot bow sideways; heel rotates the boat under gravity.
-    vec3 gravity_perp = vec3(-MODEL_MATRIX[0].y / scale_m.x, 0.0,
-                             -MODEL_MATRIX[2].y / scale_m.z);
-    float dip = min(0.48, chord * clamp(sag_ratio, 0.0, 0.08));
-    vec3 droop = dip * gravity_perp;
-    float profile = 4.0 * u * (1.0 - u);
-    // Small-sag catenary expansion; working line sag/chord is capped at .08.
-    vec3 tangent = normalize(vec3(0., 1., 0.) + droop * (4.0 * (1.0 - 2.0*u) / chord));
-    vec3 radial = vec3(VERTEX.x * scale_m.x, 0., VERTEX.z * scale_m.z);
-    vec3 cross_section = transport(radial, tangent);
-    VERTEX = vec3(0., u - 0.5, 0.) + (profile * droop + cross_section) / scale_m;
-    // Undo the inverse scale that Godot applies to normals under a nonuniform
-    // model transform. All directions below are in an orthonormal rope frame.
-    NORMAL = normalize(transport(NORMAL, tangent) * scale_m);
-    axis_view = mat3(normalize(MODELVIEW_MATRIX[0].xyz),
-                     normalize(MODELVIEW_MATRIX[1].xyz),
-                     normalize(MODELVIEW_MATRIX[2].xyz)) * tangent;
-    float correction = 8.0 * dot(droop, droop) / chord;
-    arc_m = chord*u + correction*u*(1.0 - 2.0*u + (4.0/3.0)*u*u);
-    length_m = chord + correction/3.0;
-    radius_m = (scale_m.x + scale_m.z) * 0.5;
+    if (bend_radians > 0.0) {
+        float theta=clamp(VERTEX.y+.5,0.,1.)*bend_radians;
+        vec3 along=vec3(0.,cos(theta),sin(theta));
+        vec3 inward=vec3(0.,-sin(theta),cos(theta));
+        radius_m=.009; // 18 mm sheet in the 106 mm groove diameter
+        arc_m=.062*theta;
+        length_m=.062*bend_radians;
+        VERTEX=vec3(radius_m*VERTEX.x,0.,0.)+inward*(radius_m*VERTEX.z-.062);
+        NORMAL=normalize(vec3(NORMAL.x,0.,0.)+along*NORMAL.y+inward*NORMAL.z);
+        axis_view=normalize(mat3(MODELVIEW_MATRIX)*along);
+    } else {
+        vec3 scale_m = max(vec3(length(MODEL_MATRIX[0].xyz),
+                                length(MODEL_MATRIX[1].xyz),
+                                length(MODEL_MATRIX[2].xyz)), vec3(0.00001));
+        float chord = scale_m.y;
+        float u = clamp(VERTEX.y + 0.5, 0.0, 1.0);
+        // Gravity projected into the plane normal to the chord. A vertical,
+        // tight halyard cannot bow sideways; heel rotates the boat under gravity.
+        vec3 gravity_perp = vec3(-MODEL_MATRIX[0].y / scale_m.x, 0.0,
+                                 -MODEL_MATRIX[2].y / scale_m.z);
+        float dip = min(0.48, chord * clamp(sag_ratio, 0.0, 0.08));
+        vec3 droop = dip * gravity_perp;
+        float profile = 4.0 * u * (1.0 - u);
+        // Small-sag catenary expansion; working line sag/chord is capped at .08.
+        vec3 tangent = normalize(vec3(0., 1., 0.) + droop * (4.0 * (1.0 - 2.0*u) / chord));
+        vec3 radial = vec3(VERTEX.x * scale_m.x, 0., VERTEX.z * scale_m.z);
+        vec3 cross_section = transport(radial, tangent);
+        VERTEX = vec3(0., u - 0.5, 0.) + (profile * droop + cross_section) / scale_m;
+        // Undo the inverse scale that Godot applies to normals under a nonuniform
+        // model transform. All directions below are in an orthonormal rope frame.
+        NORMAL = normalize(transport(NORMAL, tangent) * scale_m);
+        axis_view = mat3(normalize(MODELVIEW_MATRIX[0].xyz),
+                         normalize(MODELVIEW_MATRIX[1].xyz),
+                         normalize(MODELVIEW_MATRIX[2].xyz)) * tangent;
+        float correction = 8.0 * dot(droop, droop) / chord;
+        arc_m = chord*u + correction*u*(1.0 - 2.0*u + (4.0/3.0)*u*u);
+        length_m = chord + correction/3.0;
+        radius_m = (scale_m.x + scale_m.z) * 0.5;
+    }
 }
 // Bounded, continuous manufacturing variation, seeded by physical length.
 float splice_noise(float x) {
