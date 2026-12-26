@@ -93,7 +93,7 @@ func run():
    check(region.distance_to(water.water_mass(water.domain_x+nav.pos.x,water.domain_z+nav.pos.y))<.000001,"water mass jumped at kilometre shift")
    if n%64==0:
     water.update_view(game.camera,nav.pos,Vector2.UP,5.)
-    var published:Vector3=water.mat.get_shader_parameter("water_mass")
+    var published:Vector3=water.mat.get_shader_parameter("offshore_optical_gradient")
     check(published.distance_to(region)<.000001,"public view did not publish the current water province")
    var q:=p-Vector2(shift)
    var error:=maxf(absf(water.surface(q.x,q.y)-before),absf(water.skin_height(q,Vector3(3.125,0.,-2.375),.91,nav.pos)-wet))

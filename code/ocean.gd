@@ -222,7 +222,7 @@ static func water_mass(x:float,z:float) -> Vector3:
 func update_view(cam:Camera3D,center:Vector2,forward:Vector2,speed:float):
  plane.position=Vector3(center.x,0.,center.y)
  mat.set_shader_parameter("origin",center)
- mat.set_shader_parameter("water_mass",water_mass(domain_x+center.x,domain_z+center.y))
+ mat.set_shader_parameter("offshore_optical_gradient",water_mass(domain_x+center.x,domain_z+center.y))
  mat.set_shader_parameter("heading",forward)
  mat.set_shader_parameter("boat_speed",speed)
  update_wake(center,forward,speed)

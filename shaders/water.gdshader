@@ -3,9 +3,8 @@ render_mode cull_disabled, fog_disabled, ambient_light_disabled, specular_disabl
 #include "res://shaders/atmosphere.gdshaderinc"
 #include "res://shaders/ultimate_water_optics.gdshaderinc"
 #include "res://shaders/ultimate_marine_life.gdshaderinc"
-varying float marine_load;
-uniform vec3 water_mass; // regional value and its local x/z gradient (per metre)
-varying float water_province;
+varying vec2 offshore_parcel; // suspended loading, regional optical response
+uniform vec3 offshore_optical_gradient; // regional value and its local x/z gradient (per metre)
 #include "res://shaders/swell.gdshaderinc"
 
 uniform sampler3D swells : filter_linear, repeat_enable;
@@ -162,9 +161,9 @@ void vertex(){
  // Only the lit water body changes between offshore water masses.
  // The 1 km bound is well beyond the range of local transmission, where haze
  // and Fresnel already own the horizon. Never recolour sky, lamps, or foam.
- water_province=clamp(water_mass.x+dot(water_mass.yz,clamp(r,vec2(-1000.),vec2(1000.))),-1.,1.);
- marine_load=aurora_suspended_matter_rebased(position.xz,detail_origin,mixing,max(wash.w,max(froth.x,0.35*froth.y)));
- marine_load=clamp(marine_load+.17*water_province*(1.-.60*storm),0.,1.);
+ offshore_parcel.y=clamp(offshore_optical_gradient.x+dot(offshore_optical_gradient.yz,clamp(r,vec2(-1000.),vec2(1000.))),-1.,1.);
+ offshore_parcel.x=aurora_suspended_matter_rebased(position.xz,detail_origin,mixing,max(wash.w,max(froth.x,0.35*froth.y)));
+ offshore_parcel.x=clamp(offshore_parcel.x+.17*offshore_parcel.y*(1.-.60*storm),0.,1.);
  wpos=position;
  VERTEX=position-MODEL_MATRIX[3].xyz;
 }
@@ -232,8 +231,8 @@ void fragment(){
  ocean+=vec3(.002,.031,.047)*lift+trans*1.244+vec3(.001,.011,.017)*NoL;
  ocean*=mix(vec3(1.),vec3(.63,.667,.763),storm);
  ocean*=mix(vec3(1.),vec3(.108,.154,.224),night);
- ocean=aurora_water_body_lit(ocean,NoV,NoL,to_sun.y,storm,marine_load,medium,night);
- ocean*=vec3(1.)+vec3(.055,.22,-.17)*water_province*(1.-.62*storm)*(1.-.83*night);
+ ocean=aurora_water_body_lit(ocean,NoV,NoL,to_sun.y,storm,offshore_parcel.x,medium,night);
+ ocean*=vec3(1.)+vec3(.055,.22,-.17)*offshore_parcel.y*(1.-.62*storm)*(1.-.83*night);
  vec3 reflected_sky=radiance(normalize(vec3(R.x,abs(R.y),R.z)),3.68);
  // A downward ray meets another water face, not a second inverted sky.
  // Retain broad horizon radiance in shallow troughs before self-occlusion.
@@ -272,7 +271,7 @@ void fragment(){
  float fresnel=.021+.946*pow(1.-NoV,4.89);
 
  env*=vec3(.647,.798,.935)*mix(.684,1.,abs(R.y));
- ocean=marine_transmission_conditions(ocean,wpos,N,eye,storm,marine_load,night);
+ ocean=marine_transmission_conditions(ocean,wpos,N,eye,storm,offshore_parcel.x,night);
  vec3 color=mix(ocean,env,fresnel)+vec3(.004,.009,.015)*scatter;
  color*=(1.-occlusion)*(1.-.156*veil);
  // Sun glitter with a narrow core and broad lobe.
