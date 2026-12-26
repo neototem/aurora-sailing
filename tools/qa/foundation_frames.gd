@@ -1,7 +1,8 @@
 extends SceneTree
 ## Native fixed-work player-camera benchmark. Launch via foundation_perf.py.
 ## --route-only is a separate CPU test: it never creates frame/performance evidence.
-const DT := 1.0 / 60.0
+var target_fps := 30
+var frame_dt := 1.0 / 30.0
 const WARM := 90
 const SAMPLES := 240
 const ROUTES := [
@@ -65,7 +66,7 @@ func step(route:String, tick:int) -> void:
 			190:
 				tap(KEY_V)
 				check(not game.nav.manual_sheet,"V did not restore assistance")
-	game._process(DT)
+	game._process(frame_dt)
 
 func snapshot(tag:String) -> void:
 	# Never read GPU pixels or write files inside the timing window.
@@ -117,7 +118,10 @@ func sample_route(spec:Array) -> Dictionary:
 				gpu.append(RenderingServer.viewport_get_measured_render_time_gpu(viewport))
 			last=stamp
 	var n=game.nav
-	check(absf(float(n.time)-t0-DT*(WARM+SAMPLES))<.00002,"simulation clock drift "+tag)
+	var drawable:=root.get_texture().get_size()
+	if result.viewport_px.is_empty(): result.viewport_px=[int(drawable.x),int(drawable.y)]
+	else: check(result.viewport_px==[int(drawable.x),int(drawable.y)],"drawable size changed during benchmark")
+	check(absf(float(n.time)-t0-frame_dt*(WARM+SAMPLES))<.00002,"simulation clock drift "+tag)
 	check(game.camera.global_transform.is_finite() and n.pose().is_finite(),"nonfinite view "+tag)
 	if tag=="lanterns-at-night": check(game.dark,"night rig not active")
 	if tag=="shoal-from-bow":
@@ -142,9 +146,14 @@ func sample_route(spec:Array) -> Dictionary:
 		"clock_s":float(n.time),"heading_rad":float(n.heading),"speed_mps":float(n.speed),
 		"fish_visibility":float(game.marine.visibility),"fish_depth_m":float(game.marine.depth),
 		"allocation_requested":game.wake.get("allocation_requested") if "allocation_requested" in game.wake else null,
-		"compute_wake_active":bool(game.wake.active),"view_scaling":root.scaling_3d_scale}
+		"compute_wake_active":bool(game.wake.active),"view_scaling":root.scaling_3d_scale,
+		"nominal_3d_px":[roundi(root.get_texture().get_width()*root.scaling_3d_scale),roundi(root.get_texture().get_height()*root.scaling_3d_scale)]}
 	if not route_only:
-		row.merge({"frame_ms":Array(wall),"root_view_cpu_ms":Array(cpu),"root_view_gpu_ms":Array(gpu)})
+		row.merge({"frame_ms":Array(wall),"root_view_cpu_ms":Array(cpu),"root_view_gpu_ms":Array(gpu),
+			"renderer_memory_snapshot_bytes":{
+				"total":RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED),
+				"textures":RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TEXTURE_MEM_USED),
+				"buffers":RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_BUFFER_MEM_USED)}})
 	for v in game.sound.voices.values(): v.stop()
 	game.queue_free(); await process_frame
 	game=null
@@ -157,6 +166,9 @@ func run() -> void:
 		printerr("Required: -- --qa"); quit(2); return
 	for arg in args:
 		if arg.begins_with("--tier="): tier=arg.trim_prefix("--tier=").to_int()
+		if arg.begins_with("--target-fps="): target_fps=arg.trim_prefix("--target-fps=").to_int()
+	if target_fps not in [30,60]: printerr("Target FPS must be 30 or 60"); quit(2); return
+	frame_dt=1./float(target_fps)
 	if tier<0 or tier>2: printerr("Tier must be 0, 1 or 2"); quit(2); return
 	out=OS.get_environment("AURORA_FOUNDATION_OUT")
 	if out.is_empty() or not DirAccess.dir_exists_absolute(out):
@@ -169,7 +181,9 @@ func run() -> void:
 			printerr("FOUNDATION_NO_HARDWARE: physical integrated or discrete GPU required: ",RenderingServer.get_video_adapter_name()); quit(2); return
 	result={"mode":"route-only" if route_only else "native-fixed-work", "engine":Engine.get_version_info().string,
 		"tier":tier,"os":OS.get_name(),"os_version":OS.get_version(),"cpu":OS.get_processor_name(),
-		"viewport_px":[root.size.x,root.size.y],"warmup_frames":WARM,"sample_frames":SAMPLES,
+		"target_fps":target_fps,"sim_dt":frame_dt,
+		"system_physical_memory_bytes":int(OS.get_memory_info().get("physical",-1)),
+		"viewport_px":[],"warmup_frames":WARM,"sample_frames":SAMPLES,
 		"routes":[]}
 	if not route_only:
 		result.merge({"adapter":RenderingServer.get_video_adapter_name(),"adapter_vendor":RenderingServer.get_video_adapter_vendor(),

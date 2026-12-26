@@ -2,13 +2,53 @@ extends RefCounted
 ## Profile controls affect the 3D pass only. The helm and menu stay native.
 ## Use *spatial* reconstruction: the animated ocean and sail shaders do not
 ## supply per-vertex motion vectors for a temporal upscaler.
+const ECONOMY_WIDTH := 1280.0
+const ECONOMY_HEIGHT := 750.0
+const TIER_META := &"aurora_3d_tier"
+
+## Width and height are backing-buffer pixels, not logical UI coordinates.
+## Keep a spatial scale of at most .67, plus a ceiling on ordinary HiDPI
+## displays. .1 is an explicit floor for pathological window sizes.
+static func scale_for_extent(extent: Vector2, requested: int) -> float:
+	var tier := clampi(requested,0,2)
+	if tier!=0: return [.67,.83,1.][tier]
+	var scale := minf(.67,minf(ECONOMY_WIDTH/maxf(extent.x,1.),ECONOMY_HEIGHT/maxf(extent.y,1.)))
+	return maxf(.1,scale)
+
+static func backing_extent(view: Viewport) -> Vector2:
+	# The viewport texture gives final drawable pixel dimensions, including
+	# Retina. get_visible_rect() instead uses logical content coordinates.
+	# No readback: this only gets width/height from the texture object.
+	var extent := view.get_texture().get_size()
+	if view is Window and view.content_scale_mode==Window.CONTENT_SCALE_MODE_CANVAS_ITEMS:
+		# Aurora uses canvas_items/expand. Include the window upper bound
+		# while a newly-created/reconfigured texture is still settling.
+		extent=Vector2(maxf(extent.x,view.size.x),maxf(extent.y,view.size.y))
+	elif extent.x<=0. or extent.y<=0.:
+		if view is Window: extent=Vector2(view.size)
+		elif view is SubViewport: extent=Vector2(view.size)
+	return extent
+
+static func apply_scale(view: Viewport, requested: int) -> void:
+	var scale:=scale_for_extent(backing_extent(view),requested)
+	if not is_equal_approx(view.scaling_3d_scale,scale):
+		view.scaling_3d_scale=scale
+
+static func _resize(view: Viewport) -> void:
+	apply_scale(view,int(view.get_meta(TIER_META,2)))
+
 static func apply(view: Viewport, sun: DirectionalLight3D, requested: int, authored_sun_angle: float) -> void:
 	var tier := clampi(requested, 0, 2)
 	var reduced := tier < 2
 	var forward_plus := RenderingServer.get_current_rendering_method() == "forward_plus"
 	view.use_taa = false
 	view.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if reduced and forward_plus else Viewport.SCALING_3D_MODE_BILINEAR
-	view.scaling_3d_scale = [0.67, 0.83, 1.0][tier]
+	# One callback per viewport, regardless of how often players press Q.
+	view.set_meta(TIER_META,tier)
+	var resize_callback := _resize.bind(view)
+	if not view.size_changed.is_connected(resize_callback):
+		view.size_changed.connect(resize_callback,CONNECT_DEFERRED)
+	apply_scale(view,tier)
 	# FSR1's RCAS convention: larger is gentler. Avoid sharpening foam noise.
 	view.fsr_sharpness = 0.55
 	view.msaa_3d = [Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X][tier]

@@ -20,7 +20,7 @@ ROUTES = ["day-hull", "dawn-glitter-from-bow", "shoal-from-bow", "squall-at-helm
 SHOTS = ROUTES + ["manual-sheet-HUD", "shoal-frozen-on", "shoal-frozen-off"]
 DECK_SHOTS = ["deck/calm", "deck/fresh", "deck/storm", "deck/storm-no-salt"]
 KEYS = ["adapter", "adapter_vendor", "driver", "api_version", "renderer", "viewport_px",
-        "os", "os_version", "cpu", "tier", "vsync_mode", "max_fps", "engine", "sample_frames", "warmup_frames"]
+        "os", "os_version", "cpu", "tier", "vsync_mode", "max_fps", "engine", "sample_frames", "warmup_frames", "target_fps", "sim_dt", "system_physical_memory_bytes"]
 ERROR = re.compile(r"^\s*(?:(?:(?:SCRIPT|SHADER|USER) )?ERROR|FATAL(?: ERROR)?|E \d+:|ERROR: Condition)", re.I)
 WARN = re.compile(r"^\s*(?:(?:SHADER )?WARNING|W \d+:)", re.I)
 ESC = re.compile(r"\x1b\[[0-9;]*m")
@@ -103,14 +103,16 @@ def main(argv=None):
     a.add_argument("--out", type=Path, required=True, help="new directory outside the checkout")
     a.add_argument("--tier", type=int, choices=(0, 1, 2), default=0)
     a.add_argument("--resolution", default="1280x720")
+    a.add_argument("--fullscreen", action="store_true", help="measure full drawable pixel size on the actual display; ignores window resolution")
+    a.add_argument("--target-fps", type=int, choices=(30, 60), default=30, help="fixed simulation work per rendered frame: two 60Hz steps at 30, one at 60")
     a.add_argument("--compare", type=Path, help="prior native run directory on the same machine")
     a.add_argument("--deck-proof", action="store_true", help="also run the separate High-tier frozen overwashed-rail probe")
     a.add_argument("--route-only", action="store_true", help="headless CPU/input rehearsal; no native evidence or timing")
     args = a.parse_args(argv)
     if not re.fullmatch(r"[1-9]\d{1,4}x[1-9]\d{1,4}", args.resolution):
         a.error("use WIDTHxHEIGHT")
-    if args.route_only and (args.compare or args.deck_proof):
-        a.error("route-only has no native comparison or deck proof")
+    if args.route_only and (args.compare or args.deck_proof or args.fullscreen):
+        a.error("route-only has no native comparison, fullscreen or deck proof")
     repo = args.project.resolve()
     if not (repo / "project.godot").is_file():
         a.error("pass the checkout containing Aurora's project.godot")
@@ -134,8 +136,9 @@ def main(argv=None):
     if args.route_only:
         opts += ["--headless"]
     else:
-        opts += ["--rendering-method", "forward_plus", "--windowed", "--resolution", args.resolution, "--disable-vsync"]
-    flags = opts + ["--script", str(HERE / "foundation_frames.gd"), "--", "--qa", f"--tier={args.tier}"]
+        opts += ["--rendering-method", "forward_plus", "--disable-vsync"]
+        opts += ["--fullscreen"] if args.fullscreen else ["--windowed", "--resolution", args.resolution]
+    flags = opts + ["--script", str(HERE / "foundation_frames.gd"), "--", "--qa", f"--tier={args.tier}", f"--target-fps={args.target_fps}"]
     if args.route_only:
         flags.append("--route-only")
     warnings += run_engine(engine, repo, out, "route", flags, env,
@@ -162,11 +165,18 @@ def main(argv=None):
         if png_size(p) != data["viewport_px"]:
             raise RuntimeError("capture dimensions do not match the run: " + shot)
         summary["png_sha256"][shot] = sha(p)
+    summary["renderer_memory_snapshot_bytes"] = {}
+    summary["nominal_3d_px"] = {}
     for row in data["routes"]:
         name = row["route"]
+        summary["renderer_memory_snapshot_bytes"][name] = row["renderer_memory_snapshot_bytes"]
+        summary["nominal_3d_px"][name] = row["nominal_3d_px"]
         if len(row["frame_ms"]) != data["sample_frames"] or not distribution(row["frame_ms"]):
             raise RuntimeError("invalid timed sample count or duration: " + name)
         summary["timings"][name] = {key:distribution(row[key]) for key in ("frame_ms","root_view_cpu_ms","root_view_gpu_ms")}
+    summary["short_route_budget"] = {name: {"p95_within_target": value["frame_ms"]["p95"] <= 1000 / args.target_fps,
+                                                              "p99_within_1_5_target": value["frame_ms"]["p99"] <= 1500 / args.target_fps}
+                                     for name,value in summary["timings"].items()}
     old = args.compare.resolve() if args.compare else None
     if old:
         reference = json.loads((old / "summary.json").read_text("utf8"))
@@ -179,7 +189,7 @@ def main(argv=None):
                                                 for n,t in summary["timings"].items()}
     (out / "summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False), encoding="utf8")
     gallery(out, old, summary)
-    print("NATIVE EVIDENCE RECORDED (not visual approval). Review compare.html, warnings and summary.json:", out)
+    print("NATIVE EVIDENCE RECORDED (not visual approval or sustained-FPS certification). Review compare.html, warnings and summary.json:", out)
     return 0
 
 
