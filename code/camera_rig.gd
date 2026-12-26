@@ -34,6 +34,85 @@ var _clearance := 0.0
 var level_horizon := false # deck comfort setting; retained between stations
 var _hull_follow := 1.0
 
+
+# Optional ship-local station. This camera owns only the sailor's grip; the
+# fixed-step damage model alone moves water. Do not imply a pump when an old
+# ship or damage model lacks the corresponding capability.
+const PUMP_STANCE_RADIUS := .43
+var _pump_ship: Node3D
+var _pump_damage: Object
+var _pump_capable := false
+var _working_pump := false
+var _pump_label: Label3D
+
+func _bind_pump(ship:Node3D, nav)->void:
+	var model: Object=nav.get("damage") if ship.has_method("bilge_interaction_point") else null
+	if ship==_pump_ship and model==_pump_damage: return
+	_let_go_pump()
+	_pump_ship=ship
+	walker.station_obstacle=ship.call("bilge_keepout_rect") if ship.has_method("bilge_keepout_rect") else Rect2()
+	_pump_damage=model
+	_pump_capable=is_instance_valid(model) and "pump_active" in model
+
+func _let_go_pump()->void:
+	if _working_pump and is_instance_valid(_pump_damage):
+		_pump_damage.set("pump_active",false)
+	_working_pump=false
+	if is_instance_valid(_pump_label): _pump_label.hide()
+
+func _exit_tree()->void:
+	_let_go_pump()
+
+func pump_reach()->bool:
+	if not walking or not free_look or view==0 or not _pump_capable or not is_instance_valid(_pump_ship): return false
+	var station:Vector3=_pump_ship.call("bilge_interaction_point")
+	return walker.feet.distance_squared_to(Vector2(station.x,station.z))<=PUMP_STANCE_RADIUS*PUMP_STANCE_RADIUS and absf(walker.floor_height(walker.feet)-station.y)<.30
+
+func _pump_target()->Vector3:
+	if _pump_ship.has_method("bilge_prompt_point"):
+		return _pump_ship.to_global(_pump_ship.call("bilge_prompt_point"))
+	var station:Vector3=_pump_ship.call("bilge_interaction_point")
+	return _pump_ship.to_global(station+Vector3.UP)
+
+func _sees_pump()->bool:
+	var to_pump:=_pump_target()-global_position
+	return -global_basis.z.dot(to_pump.normalized())>.40
+
+func _toggle_pump()->bool:
+	if _working_pump:
+		_let_go_pump()
+		return true
+	if not pump_reach() or not _sees_pump(): return false
+	_working_pump=true
+	_pump_damage.set("pump_active",true)
+	walker.stop()
+	return true
+
+func _refresh_pump()->void:
+	if _working_pump and (not pump_reach() or not _pump_damage.get("pump_active")):
+		_let_go_pump()
+	var host:=get_parent()
+	if not pump_reach() or not _sees_pump() or (host and "hidden" in host and host.get("hidden")):
+		if is_instance_valid(_pump_label): _pump_label.hide()
+		return
+	if not is_instance_valid(_pump_label):
+		_pump_label=Label3D.new()
+		_pump_label.name="BilgeHint"
+		_pump_label.top_level=true
+		_pump_label.billboard=BaseMaterial3D.BILLBOARD_ENABLED
+		_pump_label.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_pump_label.font_size=32
+		_pump_label.outline_size=5
+		_pump_label.pixel_size=.00077
+		add_child(_pump_label)
+	var txt:="E / B+A · Качати помпу"
+	if _working_pump:
+		txt="Трюм сухий" if float(_pump_damage.get("flood"))<=.000001 else "Відкачуємо воду"
+		txt+="\nE / B+A · Зупинити"
+	if txt!=_pump_label.text: _pump_label.text=txt
+	_pump_label.global_position=_pump_target()
+	_pump_label.show()
+
 func _ready() -> void:
 	near = 0.067
 	far = 80000.0 # Public ocean horizon; the ship reflection keeps its own short frustum.
@@ -45,7 +124,9 @@ func set_walk_capture(enable:bool)->void:
 	if DisplayServer.get_name()!="headless":
 		if free_look: Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
 		elif Input.mouse_mode==Input.MOUSE_MODE_CAPTURED: Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
-	if not free_look: walker.stop()
+	if not free_look:
+		walker.stop()
+		_let_go_pump()
 
 func _notification(what:int)->void:
 	if what==NOTIFICATION_APPLICATION_FOCUS_OUT and walking: set_walk_capture(false)
@@ -56,6 +137,7 @@ func helm_reach()->bool:
 
 func deck_interact()->void:
 	if walking:
+		if _toggle_pump():return
 		if not helm_reach():return
 		# Take the wheel from where the player actually stands, without jumping
 		# back to a magic camera marker. Re-selecting station C restores defaults.
@@ -71,6 +153,7 @@ func deck_interact()->void:
 	walking=true;dragging=false;set_walk_capture(true)
 
 func choose(mode: int) -> void:
+	_let_go_pump()
 	if walking: walking=false;set_walk_capture(false)
 	helm_eye=HELM_EYE;helm_deck_stance=false
 	view = clampi(mode, 0, 2)
@@ -111,6 +194,7 @@ func _gain(rate: float, dt: float) -> float:
 	return 1.0 if snap else 1.0 - exp(-rate * maxf(0.0, dt))
 
 func place(dt: float, ship: Node3D, nav, water: Callable) -> void:
+	_bind_pump(ship,nav)
 	var aim := _gain(19.0, dt)
 	# Follow an explicit first-person look input on the next drawn frame.
 	# Inertia belongs to the crane, hull and optical zoom, not the player's neck.
@@ -127,6 +211,7 @@ func place(dt: float, ship: Node3D, nav, water: Callable) -> void:
 		_crane(dt, ship, nav, water)
 	else:
 		_deck(ship, nav, dt)
+	_refresh_pump()
 	snap = false
 
 func _crane(dt: float, ship: Node3D, nav, water: Callable) -> void:
@@ -162,6 +247,7 @@ func _deck(ship: Node3D, nav, dt:float) -> void:
 	fov = rad_to_deg(2.0 * atan(tan(deg_to_rad(base_fov) * 0.5) * distance_scale))
 	var local:=BOW_EYE if view==1 else helm_eye
 	if walking:
+		if _working_pump and not walker.input.is_zero_approx(): _let_go_pump()
 		if free_look: walker.move(dt,yaw,ship.global_basis.transposed()*HORIZON)
 		else: walker.stop()
 		# The existing level-horizon comfort control eases out even the small

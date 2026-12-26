@@ -19,6 +19,16 @@ const HOLD_FLOOR_BELOW_SEAM_M := .35
 const HOLD_PLAN_M2 := 53.0
 const DISCHARGE := .62
 const GRAVITY := 9.81
+# Single-action hand lift pump: authored geometry and one-person effort,
+# not a modern electric pump or a rating for a particular historical vessel.
+const PUMP_BORE_M := .10
+const PUMP_STROKE_M := .24
+const PUMP_DELIVERED_M3 := PI*.25*PUMP_BORE_M*PUMP_BORE_M*PUMP_STROKE_M*.78
+const PUMP_MAX_CPS := .65 # 39 complete cycles per minute
+const PUMP_SHAFT_W := 38.
+const PUMP_EFFICIENCY := .70
+const PUMP_FRICTION_J := 9.0
+const PUMP_OUTLET_ABOVE_FLOOR_M := 2.85
 const BREAK_LIMIT := .25
 var sail := 1.0
 var rudder := 1.0
@@ -26,6 +36,14 @@ var hull := 1.0
 var flood := 0.0
 # Signed, last positive step: intake is positive, discharge is negative.
 var last_breach_flow_m3s := 0.0
+# Set only by an operator at the pump station. Phase is cycles in [0,1):
+# plunger high at 0, low at .5, lifting/discharging from .5 to 1.
+var pump_active := false:
+	set(value):
+		pump_active=value
+		if not value: last_pump_flow_m3s=0.
+var pump_phase := 0.
+var last_pump_flow_m3s := 0. # nonnegative volume actually delivered / last dt
 var _rig_pa := 0.0
 var _wet_entry := 0.0
 var _immersion := 0.0
@@ -61,6 +79,7 @@ func draft_offset() -> float:
 
 func reset() -> void:
 	sail=1.;rudder=1.;hull=1.;flood=0.;last_breach_flow_m3s=0.
+	pump_active=false;pump_phase=0.;last_pump_flow_m3s=0.
 	_rig_pa=0.;_wet_entry=0.;_immersion=0.;_entry_valid=false
 	_crest_peak=0.;_crest_hull=1.;_release=0.
 
@@ -122,6 +141,27 @@ func _exchange_hold(dt:float) -> void:
 	flood=volume/MAX_FLOOD_M3
 	last_breach_flow_m3s=(volume-initial)/dt
 
+static func _delivered_cycles(turns:float) -> float:
+	# Integral of the positive plunger travel only, valid over any wrap count.
+	# A downstroke fills the barrel; that same water is not counted twice.
+	var whole:=floorf(turns)
+	var f:=turns-whole
+	if f<=.5: return whole
+	return whole+.5*(1.+cos(TAU*f))
+
+func _pump_bilge(dt:float) -> void:
+	if not pump_active: return
+	var volume:=flood*MAX_FLOOD_M3
+	# Effective lift to the spout decreases as the internal free surface rises.
+	var head:=maxf(.1,PUMP_OUTLET_ABOVE_FLOOR_M-volume/HOLD_PLAN_M2)
+	var work:=PUMP_FRICTION_J+WATER_DENSITY*GRAVITY*head*PUMP_DELIVERED_M3/PUMP_EFFICIENCY
+	var cadence:=PUMP_MAX_CPS if volume<=0. else minf(PUMP_MAX_CPS,PUMP_SHAFT_W/work)
+	var end:=pump_phase+cadence*dt
+	var delivered:=minf(volume,PUMP_DELIVERED_M3*maxf(0.,_delivered_cycles(end)-_delivered_cycles(pump_phase)))
+	pump_phase=fposmod(end,1.)
+	last_pump_flow_m3s=delivered/dt
+	if delivered>0.: flood=(volume-delivered)/MAX_FLOOD_M3
+
 func step(nav,dt:float) -> void:
 	if dt <= 0.: return
 	var above:=clampf(_rig_pa/RIG_ALLOW_PA-1.,0.,3.)
@@ -158,4 +198,5 @@ func step(nav,dt:float) -> void:
 		else:
 			_release=0.
 	_exchange_hold(dt)
+	_pump_bilge(dt)
 	_rig_pa=0.;_wet_entry=0.;_immersion=0.;_entry_valid=false

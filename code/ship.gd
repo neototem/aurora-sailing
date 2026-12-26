@@ -13,6 +13,18 @@ const FOREDECK = preload("res://art/immersion_foredeck_contact.gd")
 const SHEET_HALVES := 6
 const SHEET_STEP := 1./60.
 const SHEET_RADIUS_JIB := .016
+# Authored common lift pump. Dimensions in metres, round-trip phase in [0,1).
+const BILGE_GEAR = preload("res://art/seamanship_bilge_pump.glb")
+const BILGE_FOOT := Vector3(-.42,1.68908,2.52)
+const BILGE_PIVOT := Vector3(-.27,.96,0.)
+const BILGE_ARM := .27
+const BILGE_LINK := .18
+var pump_gear:Node3D
+var pump_brake:MeshInstance3D
+var pump_link:MeshInstance3D
+var pump_spear:MeshInstance3D
+var _bilge_last_phase := -1.
+
 const RUDDER = preload("res://art/expanse_rudder.glb")
 const RUDDER_STATION := 9.985
 const MAX_RUDDER_ANGLE := 32.0 * PI / 180.0
@@ -146,6 +158,7 @@ func _ready() -> void:
     rudder_gear.position.z = RUDDER_STATION
     add_child(rudder_gear)
     rudder_blade = rudder_gear.get_node("RudderBlade")
+    _build_bilge_pump()
     cloth_grid = _grid(72,64)
     loop_shape = TorusMesh.new()
     loop_shape.outer_radius = 1.
@@ -281,7 +294,54 @@ func _ripped_mesh(stage:int,layout:int) -> ArrayMesh:
         _damaged_canvas[key]=_grid(34,44,stage,layout)
     return _damaged_canvas[key]
 
+# Approach this grip from *forward* of the aft coachroof. Coordinates are
+# ship-local, so nothing is reparented during heel or floating-origin shifts.
+func bilge_interaction_point() -> Vector3:
+    return Vector3(-1.43,1.65011,2.03)
+
+func bilge_prompt_point() -> Vector3:
+    return BILGE_FOOT+Vector3(-.75,1.42,0.)
+
+func bilge_keepout_rect() -> Rect2:
+    # Physical sweep plus shoulder clearance; aft half overlaps the existing
+    # fixed coachroof keepout. Never replace the real deck's walkable mask.
+    return Rect2(-1.76,2.20,1.71,.50)
+
+func _build_bilge_pump() -> void:
+    pump_gear=BILGE_GEAR.instantiate() as Node3D
+    pump_gear.name="BilgePump"
+    pump_gear.position=BILGE_FOOT
+    add_child(pump_gear)
+    pump_brake=pump_gear.get_node("PumpBrake")
+    pump_link=pump_gear.get_node("PumpLink")
+    pump_spear=pump_gear.get_node("PumpSpear")
+    pump_brake.position=BILGE_PIVOT
+    for mesh in [pump_link,pump_spear]:
+        # Sub-3 cm metalwork vanishes before it aliases in exterior shots.
+        mesh.visibility_range_end=28.
+        mesh.visibility_range_end_margin=3.
+    _bilge_pose(0.)
+
+func _bilge_pose(phase:float) -> void:
+    if not is_finite(phase): return
+    var p:=fposmod(phase,1.)
+    if is_equal_approx(_bilge_last_phase,p): return
+    _bilge_last_phase=p
+    # Exactly 240 mm stroke between dead centres. The upper pin follows an
+    # arc; its 180 mm connecting fork must tilt, not scale or clip the spear.
+    var angle:=asin((.12/BILGE_ARM)*cos(TAU*p))
+    pump_brake.rotation.z=angle
+    var pin:=BILGE_PIVOT+Vector3(BILGE_ARM*cos(angle),BILGE_ARM*sin(angle),0.)
+    var low:=Vector3(0.,pin.y-sqrt(BILGE_LINK*BILGE_LINK-pin.x*pin.x),0.)
+    pump_spear.position=low
+    pump_link.position=low
+    pump_link.rotation.z=atan2(-pin.x,pin.y-low.y)
+
 func apply_damage(state) -> void:
+    # Physics advances phase only while a sailor operates the brake. Pausing,
+    # walking away or a dry stroke never manufactures water in the renderer.
+    var phase=state.get("pump_phase")
+    if phase!=null and pump_gear!=null: _bilge_pose(float(phase))
     # State belongs to seamanship simulation; never sample a second random
     # failure, mutate gameplay, or multiply the sail-force calculation here.
     _rudder_factor=clampf(float(state.steering_factor()),0.,1.)
@@ -306,6 +366,9 @@ func apply_damage(state) -> void:
         jibs[i].sail.mesh.mesh=_ripped_mesh(stage,2+(i%2))
 
 func set_rig_quality(profile:int) -> void:
+    if pump_gear!=null:
+        for mesh in [pump_link,pump_spear]:
+            mesh.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if profile==0 else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
     for mast in masts:
         mast.boom_jaws.visible=profile>0
         mast.tack_lashing.visible=profile>0
