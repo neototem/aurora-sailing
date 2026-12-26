@@ -66,7 +66,15 @@ func run():
  water.mat.set_shader_parameter("sun_color",Vector3(1.2,1.12,1.))
  water.mat.set_shader_parameter("use_mirror",false)
  water.mirror.render_target_update_mode=SubViewport.UPDATE_DISABLED
+ # Start the real drawable in Economy. No field, pipeline or hidden attempt.
+ for i in 4:
+  draw(4.8+i/60.,Vector2.ZERO,Vector2.UP,0.,0)
+  await frame()
+ check(not wake.allocation_requested and not wake.prepared and not wake.active,"Economy requested a GPU wake")
+ check(not wake.kernel.is_valid() and not wake.fields[0].is_valid() and not wake.fields[1].is_valid(),"Economy allocated a dormant tank")
+ draw(4.95,Vector2.ZERO,Vector2.UP,0.,1)
  for i in 4: await frame()
+ check(wake.allocation_requested,"quality promotion did not request a compute tank")
  if not wake.prepared:
   printerr("Kelvin GPU pipeline did not prepare")
   quit(1)
@@ -132,7 +140,7 @@ func run():
  await process_frame
  await create_timer(.2).timeout
  if errors.is_empty():
-  print("OCEAN_COMPUTE_OK dispatched, finite, rebase, pause, economy, restart")
+  print("OCEAN_COMPUTE_OK zero-allocation Economy startup, promoted, dispatched, finite, rebase, pause, economy, restart")
   quit(0)
  else:
   printerr(errors)

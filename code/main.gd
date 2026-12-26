@@ -9,6 +9,8 @@ const REFLECTION_SETTLE_FRAMES := 24
 var reflection_settle_frames := 0
 var hud_elapsed := 0.0
 var authored_sun_angle := 0.0
+var damage_model
+var damage_visual:=false
 var nav = preload("res://code/navigation.gd").new()
 var water = preload("res://code/ocean.gd").new()
 var marine = preload("res://code/marine_life.gd").new()
@@ -31,6 +33,7 @@ var hardware = preload("res://code/fittings.gd").new()
 var lamps = preload("res://code/lamps.gd").new()
 var light_mode := 0
 var quality := 2
+var preferred_quality := 2 # only an explicit quality selection persists
 var paused := false
 var muted := false
 var hidden := false
@@ -47,7 +50,6 @@ func _ready() -> void:
 		if DisplayServer.get_name()!="headless" and not ("--resolution" in flags or "-w" in flags or "--windowed" in flags or "-f" in flags or "--fullscreen" in flags):
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED)
 		read_settings()
-		if "--economy" in OS.get_cmdline_user_args(): quality=0
 	ship.name="Aurora"
 	sky.name="Atmosphere"
 	camera.name="View"
@@ -74,6 +76,8 @@ func _ready() -> void:
 	ship.add_child(preload("res://art/carvings.glb").instantiate())
 	sound.ship=ship
 	add_child(sound)
+	damage_model=nav.get("damage")
+	damage_visual=damage_model!=null and ship.has_method("apply_damage")
 	authored_sun_angle = sky.sun.light_angular_distance
 	apply_quality()
 	water.advance(nav.time,nav.sea)
@@ -88,10 +92,25 @@ func _on_viewport_size_changed() -> void:
 		# a window resize or fullscreen change, including the planar reflection.
 		draw_world(0.)
 
+static func startup_quality(platform:String, cfg:ConfigFile, flags:PackedStringArray)->int:
+	# macOS supplies a mix of CPU/GPU identifiers and unified-memory budgets.
+	# Begin conservatively on every unsurveyed Mac, including the 8GB Neo;
+	# existing player selections override this first-launch default. Other
+	# platforms retain the previous High default. --economy is a session override.
+	var first:=0 if platform=="macOS" else 2
+	var selected:=clampi(int(cfg.get_value("display","quality",first)),0,2)
+	return 0 if "--economy" in flags else selected
+
+func choose_startup_quality(platform:String,cfg:ConfigFile,flags:PackedStringArray)->void:
+	preferred_quality=startup_quality(platform,cfg,PackedStringArray())
+	quality=startup_quality(platform,cfg,flags)
+
 func read_settings() -> void:
 	var cfg:=ConfigFile.new()
-	if cfg.load(settings_path)==OK:
-		quality=clampi(int(cfg.get_value("display","quality",2)),0,2)
+	var loaded:=cfg.load(settings_path)==OK
+	if not loaded: cfg.clear()
+	choose_startup_quality(OS.get_name(),cfg,OS.get_cmdline_user_args())
+	if loaded:
 		muted=bool(cfg.get_value("sound","muted",false))
 		if cfg.get_value("display","fullscreen",false):
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
@@ -99,12 +118,13 @@ func read_settings() -> void:
 func save_settings() -> void:
 	if testing:return
 	var cfg:=ConfigFile.new()
-	cfg.set_value("display","quality",quality)
+	cfg.set_value("display","quality",preferred_quality)
 	cfg.set_value("display","fullscreen",DisplayServer.window_get_mode()==DisplayServer.WINDOW_MODE_FULLSCREEN)
 	cfg.set_value("sound","muted",muted)
 	cfg.save(settings_path)
 
 func apply_quality() -> void:
+	if ship.has_method("set_rig_quality"): ship.set_rig_quality(quality)
 	water.quality(quality)
 	sky.quality(quality)
 	RENDER_QUALITY.apply(get_viewport(), sky.sun, quality, authored_sun_angle)
@@ -129,6 +149,15 @@ func action(cmd:String) -> void:
 			return
 		"camera": camera.choose((camera.view+1)%3)
 		"reset": camera.choose(0)
+		"repair":
+			# Explicit practice reset only. Changing weather/quality or opening
+			# a menu must never heal the boat.
+			if not paused or damage_model==null:return
+			if minf(damage_model.sail,minf(damage_model.rudder,damage_model.hull))>=.999 and damage_model.flood<=.001:return
+			damage_model.reset()
+		"deck_walk":
+			if paused or not controls.focused:return
+			camera.deck_interact()
 		"sheet_mode":
 			if not paused: nav.set_manual_sheet(not nav.manual_sheet)
 		"horizon":
@@ -140,6 +169,7 @@ func action(cmd:String) -> void:
 			save_settings()
 		"quality":
 			quality=(quality+1)%3
+			preferred_quality=quality
 			apply_quality()
 			save_settings()
 		"fullscreen":
@@ -151,6 +181,8 @@ func action(cmd:String) -> void:
 				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 			save_settings()
 		"hide": hidden=not hidden
+	if cmd in ["pause","resume"] and camera.walking:
+		camera.set_walk_capture(not paused)
 	camera.dragging=false
 	if paused: draw_world(0.)
 	else: _sync_reflection_activity()
@@ -165,6 +197,8 @@ func _input(event:InputEvent) -> void:
 		elif k==KEY_F11: action("fullscreen")
 		elif not paused:
 			match k:
+				KEY_E:
+					if not event.ctrl_pressed and not event.alt_pressed: action("deck_walk")
 				KEY_C: action("camera")
 				KEY_T: action("light")
 				KEY_R: action("reset")
@@ -187,6 +221,7 @@ func drive(dt:float,turn:float,hoist:float,ease:float = 0.) -> void:
 			recenter()
 		water.advance(nav.time,nav.sea)
 		nav.buoyancy(FIXED,water.surface)
+		if damage_model!=null: damage_model.step(nav,FIXED)
 		step_timer-=FIXED
 	draw_world(dt)
 
@@ -196,6 +231,7 @@ func draw_world(dt:float) -> void:
 	sky.storm_light(nav.time,nav.storm,sound.flash,sound.flash_azimuth)
 	ship.transform=nav.pose()
 	hardware.update_hardware(dt,nav.heading,nav.rudder,nav.storm)
+	if damage_visual: ship.apply_damage(damage_model)
 	ship.update_ship(nav.time,nav.canvas,nav.lateral,nav.boom,nav.flag,nav.rudder,nav.storm)
 	lamps.update_lamps(nav.time,float(light_mode==3),nav.storm)
 	if dark!=(light_mode==3):
@@ -220,10 +256,14 @@ func draw_world(dt:float) -> void:
 	_refresh_reflection_activity()
 
 func instruments() -> void:
-	ui.display_state({"heading":nav.heading,"speed":nav.speed,"wind_dir":nav.wind_dir,
+	var condition:Dictionary={}
+	if damage_model!=null:
+		condition={"sail":damage_model.sail,"hull":damage_model.hull,"rudder":damage_model.rudder,
+			"flood":damage_model.flood,"stage":damage_model.worst_stage()}
+	ui.display_state({"damage":condition,"heading":nav.heading,"speed":nav.speed,"wind_dir":nav.wind_dir,
 		"wind":nav.wind,"helm":nav.helm_readings(),"trim":nav.trim,"miles":nav.miles,"weather":nav.weather,
 		"light":light_mode,"camera":camera.view,"horizon":camera.level_horizon,"paused":paused,"muted":muted,
-		"hidden":hidden,"quality":quality})
+		"hidden":hidden,"quality":quality,"walking":camera.walking,"wheel_reach":camera.helm_reach()})
 
 func _process(dt:float) -> void:
 	dt=minf(.16667,dt)
@@ -231,7 +271,12 @@ func _process(dt:float) -> void:
 	if not paused:
 		var turn:=float(Input.is_physical_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT))-float(Input.is_physical_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
 		var hoist:=float(Input.is_physical_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP))-float(Input.is_physical_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN))
-		drive(dt,turn if turn!=0. else pad.x,hoist if hoist!=0. else pad.y,controls.sheet_input(paused))
+		if camera.walking:
+			# An unattended wheel returns amidships; walking is not remote steering.
+			camera.walker.input=controls.walk_input()
+			drive(dt,0.,0.,0.)
+		else:
+			drive(dt,turn if turn!=0. else pad.x,hoist if hoist!=0. else pad.y,controls.sheet_input(paused))
 	if paused and reflection_settle_frames > 0:
 		reflection_settle_frames -= 1
 		if reflection_settle_frames == 0:

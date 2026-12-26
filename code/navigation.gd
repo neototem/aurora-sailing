@@ -38,6 +38,7 @@ const ENTRAINMENT := Vector3(.46,.34,.22)
 const ENTRY_PRESSURE_PER_M := .028 # m^-1
 const ENTRY_FADE_SPEED := 1.0 # m/s; no kick astern at rest
 const ENTRY_ACCEL_LIMIT := .45 # m/s²; saturate unresolved steep crests smoothly
+var damage = preload("res://code/ship_damage.gd").new()
 var _wave_entry_decel := 0.0 # measured this buoyancy step, used next surge step
 var previous_plane := Vector3.ZERO
 var water_velocity := Vector3.ZERO
@@ -98,9 +99,40 @@ func set_manual_sheet(enabled:bool) -> void:
 	_sheet_luff = false
 	_sheet_stall = false
 
-func _apparent_flow() -> Vector2:
+# (corner-pin area in m², geometric centroid height above DWL in m), measured
+# on the seven working sails on ship.gd, every 1/16 of the real hoist travel.
+# Zero setting still draws tied-up cloth on the boom, not driving sail.
+const SAIL_PLAN := [
+	Vector2(5.876,4.249), Vector2(9.046,4.432), Vector2(19.070,4.918),
+	Vector2(34.966,5.400), Vector2(56.155,5.952), Vector2(82.827,6.579),
+	Vector2(111.719,7.186), Vector2(139.314,7.742), Vector2(164.648,8.238),
+	Vector2(189.691,8.644), Vector2(211.060,8.933), Vector2(226.986,9.097),
+	Vector2(238.304,9.159), Vector2(253.481,9.378), Vector2(268.536,9.722),
+	Vector2(279.988,10.065), Vector2(284.992,10.223)
+]
+
+static func _sail_plan(setting:float) -> Vector2:
+	var index := clampf(setting,0.,1.)*16.
+	var lo := mini(int(index),15)
+	return SAIL_PLAN[lo].lerp(SAIL_PLAN[lo+1],index-lo)
+
+func _translation_flow() -> Vector2:
 	var rel := wind_dir-heading
 	return Vector2(wind*cos(rel)-speed, wind*sin(rel)-_sway)
+
+# Velocity of a representative point on the rig's vertical centreline (forward,
+# starboard), relative to the translating waterline origin. Differentiate the
+# same yaw*pitch*roll orientation as pose(), including the yaw of a heeled mast.
+# No numerical differentiation of position across floating-origin shifts.
+func _rig_velocity(h:float) -> Vector2:
+	var cr := cos(attitude.z)
+	var sr := sin(attitude.z)
+	var sp := sin(attitude.y)
+	return h*Vector2(sr*motion.z*sp-cr*cos(attitude.y)*motion.y+yaw_rate*sr,
+		-cr*motion.z-yaw_rate*cr*sp)
+
+func _apparent_flow() -> Vector2:
+	return _translation_flow()-_rig_velocity(_sail_plan(canvas).y)
 
 ## The vane points to the wind source. Screen space is (starboard, astern);
 ## this uses the same air and through-water velocities as the rig.
@@ -139,7 +171,10 @@ func advance(dt:float, turn:float, hoist:float, ease:float = 0.) -> void:
 	rudder = lerpf(rudder,clampf(turn,-1.,1.),1.-exp(-dt*3.97))
 
 	# Apparent airflow includes the vessel's forward AND lateral velocity.
-	var flow := _apparent_flow()
+	var plan := _sail_plan(canvas)
+	var exposed := (plan.x-SAIL_PLAN[0].x)/(SAIL_PLAN[16].x-SAIL_PLAN[0].x)
+	var hull_flow := _translation_flow()
+	var flow := hull_flow-_rig_velocity(plan.y)
 	var apparent_speed := flow.length()
 	var unit := flow / maxf(apparent_speed,.001)
 	var awa := atan2(absf(flow.y),-flow.x) # 0 = head to wind, PI = dead run
@@ -157,8 +192,10 @@ func advance(dt:float, turn:float, hoist:float, ease:float = 0.) -> void:
 	# Damped boom inertia; old-tack canvas can briefly backwind before it fills.
 	_boom_rate = (_boom_rate+dt*8.6*(desired_boom-boom))/(1.+4.7*dt+8.6*dt*dt)
 	boom += dt*_boom_rate
-	if apparent_speed > .15:
-		flag = lerp_angle(flag,atan2(flow.y,-flow.x),1.-exp(-dt*4.82))
+	# Ensign is on the aft deck, not at the working sail centroid.
+	var ensign_flow := hull_flow-_rig_velocity(4.0)
+	if ensign_flow.length_squared() > .0225:
+		flag = lerp_angle(flag,atan2(ensign_flow.y,-ensign_flow.x),1.-exp(-dt*4.82))
 
 	# Resolve lift and drag into hull coordinates. Attached lift fades into
 	# broadside pressure at high incidence; a following wind still drives by drag.
@@ -190,13 +227,17 @@ func advance(dt:float, turn:float, hoist:float, ease:float = 0.) -> void:
 	drag = lerpf(.045,drag,.25+.75*_cloth_load)
 	# Rolled rig presents less lateral sail area to the horizontal wind.
 	var heel_projection := lerpf(1.,cos(attitude.z),absf(unit.y))
-	var pressure := .0053*apparent_speed*apparent_speed*canvas*clampf(heel_projection,0.,1.)
+	damage.sample_rig(exposed,apparent_speed,incidence,_cloth_load,attitude.z)
+	# Torn canvas reduces the loaded area, not the apparent wind or bare-pole drag.
+	var pressure := .0053*apparent_speed*apparent_speed*exposed*clampf(heel_projection,0.,1.)*float(damage.drive_factor())
 	var force := (Vector2(unit.y,-unit.x)*lift + unit*drag)*pressure
 	# Small bare-pole windage remains when the player strikes the sail.
-	force += unit*(.00024*apparent_speed*apparent_speed)
+	var windage := hull_flow*(.00024*hull_flow.length())
+	var heel_moment := force.y*(plan.y/SAIL_PLAN[16].y) + windage.y
+	force += windage
 	var fill := smoothstep(.035,.39,absf(incidence))*smoothstep(.13,.56,awa)
 	lateral = lerpf(lateral,signf(incidence)*fill*_cloth_load,1.-exp(-dt*2.8))
-	_heel = -atan(force.y*1.13) * .67 # righting arm increases with heel
+	_heel = -atan(heel_moment*1.13) * .67 # righting arm increases with heel
 
 	# Keel resists side-slip much harder than forward motion. Quadratic form
 	# drag and a smooth wave-drag rise near hull speed replace a speed target.
@@ -206,9 +247,13 @@ func advance(dt:float, turn:float, hoist:float, ease:float = 0.) -> void:
 	# oncoming crests does work even at a fixed speed. A smooth low-speed
 	# factor keeps a vertical wave impulse from reversing a stopped vessel.
 	surge_drag += _wave_entry_decel / sqrt(speed*speed+ENTRY_FADE_SPEED*ENTRY_FADE_SPEED)
-	surge_drag += .039*absf(rudder)*smoothstep(.2,3.8,speed)
-	speed = maxf(0.,(speed+dt*force.x)/(1.+dt*surge_drag))
-	_sway = (_sway+dt*force.y)/(1.+dt*(.42+.15*speed+1.18*absf(_sway)))
+	var rudder_condition:float = damage.steering_factor()
+	surge_drag += .039*absf(rudder)*smoothstep(.2,3.8,speed)*rudder_condition
+	# Extra floodwater changes acceleration under sail AND under the same water
+	# drag. This is a lumped surge/sway mass, not an artificial speed ceiling.
+	var inertial_step:float = dt*damage.mass_factor()
+	speed = maxf(0.,(speed+inertial_step*force.x)/(1.+inertial_step*surge_drag))
+	_sway = (_sway+inertial_step*force.y)/(1.+inertial_step*(.42+.15*speed+1.18*absf(_sway)))
 
 	# Authority follows water flow at the rudder, not a fixed turn rate. A
 	# weak wind assist under canvas keeps slow-speed tacks recoverable.
@@ -219,7 +264,7 @@ func advance(dt:float, turn:float, hoist:float, ease:float = 0.) -> void:
 	# Rate still goes to zero with through-water velocity (apart from
 	# the existing small rig assist), so the rudder cannot spin in place.
 	var rudder_rate := .047*speed*lerpf(.53,1.,steerage)
-	var commanded_yaw := rudder*(rudder_rate+wind_assist)
+	var commanded_yaw := rudder*(rudder_rate+wind_assist)*rudder_condition
 	var weather_helm := -.018*clampf(force.y,-1.,1.)*steerage
 	yaw_rate = lerpf(yaw_rate,commanded_yaw+weather_helm,1.-exp(-dt*(.72+.19*speed)))
 	var yaw_step := yaw_rate*dt
@@ -270,7 +315,9 @@ func buoyancy(dt:float, water:Callable) -> void:
 	var plane := Vector3(surface_height-CENTRE_OF_FLOTATION*slope,pitch,roll)
 	var turn_heel := atan(speed*yaw_rate/9.81)
 	var roll_load := roll + _heel + turn_heel
-	var level := Vector3(plane.x,plane.y,roll_load)
+	# A symmetric flooded compartment shifts the heave equilibrium, NOT the
+	# water observation. Motion is still integrated; no teleport or forced list.
+	var level := Vector3(plane.x+float(damage.draft_offset()),plane.y,roll_load)
 	if first:
 		previous_plane = plane
 		water_velocity = Vector3.ZERO
@@ -312,6 +359,7 @@ func buoyancy(dt:float, water:Callable) -> void:
 	# count only water re-entry, never give a propulsion credit on emergence.
 	var wet := smoothstep(-1.35,-.25,immersion)
 	var entering := maxf(entry_rate,0.0)
+	damage.sample_entry(entering,wet,immersion)
 	var pressure_decel := ENTRY_PRESSURE_PER_M * entering * entering * wet
 	_wave_entry_decel = pressure_decel / sqrt(1.0 + (pressure_decel/ENTRY_ACCEL_LIMIT)**2)
 	impact = maxf(impact*exp(-dt*5.21),smoothstep(.57,4.36,entry_rate)*smoothstep(-.4,.7,immersion))
