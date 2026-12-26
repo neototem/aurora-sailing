@@ -45,11 +45,13 @@ var hidden := false
 var last_window_mode := DisplayServer.WINDOW_MODE_MAXIMIZED
 var settings_path := "user://helm.cfg"
 var testing := false
+var voyage
 var step_timer := 0.
 const FIXED := 1./60.
 
 func _ready() -> void:
 	testing = get_tree().current_scene!=self or OS.get_cmdline_user_args().has("--qa")
+	voyage=preload("res://code/passage/voyage.gd").new(testing)
 	if not testing:
 		var flags := OS.get_cmdline_args()
 		if DisplayServer.get_name()!="headless" and not ("--resolution" in flags or "-w" in flags or "--windowed" in flags or "-f" in flags or "--fullscreen" in flags):
@@ -83,11 +85,7 @@ func _ready() -> void:
 	ship.add_child(preload("res://art/carvings.glb").instantiate())
 	sound.ship=ship
 	add_child(sound)
-	wildlife.name="LivingSea"
-	add_child(wildlife)
-	wildlife.setup(water,dolphins,seabirds,marine,sun_clock,sound.mix_bus)
-	wildlife.surface.mute(muted)
-	wildlife.surface.pressure_pulse.connect(wake.inject)
+	_setup_encounters()
 	ui.add_child(chart)
 	chart.setup(nav,pilot,logbook,wildlife,sun_clock)
 	logbook.sample(nav)
@@ -100,6 +98,25 @@ func _ready() -> void:
 	draw_world(0.)
 	instruments()
 	get_viewport().size_changed.connect(_on_viewport_size_changed, CONNECT_DEFERRED)
+
+func _setup_encounters()->void:
+	wildlife.name="LivingSea"
+	add_child(wildlife)
+	wildlife.setup(water,dolphins,seabirds,marine,sun_clock,sound.mix_bus)
+	wildlife.surface.mute(muted)
+	wildlife.surface.pressure_pulse.connect(wake.inject)
+
+func restart_encounters()->void:
+	var old=wildlife
+	wildlife=preload("res://code/passage/wildlife.gd").new()
+	wildlife.enabled=old.enabled
+	old.optics.off()
+	old.surface.mute(true)
+	remove_child(old)
+	old.queue_free()
+	water.mat.set_shader_parameter("impact_count",0)
+	_setup_encounters()
+	chart.life=wildlife
 
 func start_live()->void:
 	wildlife.enabled=true
@@ -178,6 +195,8 @@ func action(cmd:String) -> void:
 			if chart.visible:chart.close()
 			else:chart.open(controls.device if ui._face.gamepad else -1)
 			if camera.walking:camera.set_walk_capture(not chart.visible)
+		"save","load":
+			if not paused:voyage.command(self,cmd)
 		"pilot":
 			if not paused:pilot.toggle(nav)
 		"observe","species":
@@ -257,6 +276,8 @@ func _input(event:InputEvent) -> void:
 		elif k==KEY_F11: action("fullscreen")
 		elif not paused:
 			match k:
+				KEY_F5: action("save")
+				KEY_F9: action("load")
 				KEY_E:
 					if not event.ctrl_pressed and not event.alt_pressed: action("deck_walk")
 				KEY_C: action("camera")
@@ -320,13 +341,13 @@ func draw_world(dt:float) -> void:
 		water.lamp_positions(ship.transform)
 	waterline.update(ship,water,nav,sun_clock.sun_fraction*(1.-nav.storm)*(1.-.82*nav.climate.fog),quality)
 	camera.place(dt,ship,nav,water.surface)
+	dolphins.step(nav,water,camera,quality)
 	wildlife.step(dt,nav,camera,sun_clock.night,quality)
 	wake.simulate(nav.time,nav.pos,nav.fwd,nav.speed,nav.impact,nav.yaw_rate,quality)
 	water.update_view(camera,nav.pos,nav.fwd,nav.speed)
 	marine.step(nav,water,camera,quality)
 	flora.step(nav,water,camera,quality)
 	seabirds.step(nav,water,camera,quality,dark)
-	dolphins.step(nav,water,camera,quality)
 	spindrift.update_spindrift(dt,nav.time,nav.sea,nav.storm,nav.air_velocity(),camera,quality)
 	lens.update_lens(dt,nav.time,nav.climate.rain,nav.air_velocity(),camera,nav.impact,quality)
 	spray.update_spray(dt,nav.time,ship,nav.speed,nav.climate.rain,nav.air_velocity(),camera,water.surface)

@@ -550,6 +550,7 @@ class InstrumentFace extends Control:
 
 	func _keyboard_help(y: float) -> void:
 		_caps(MARGIN, y + 629, "КЕРУВАННЯ")
+		_text(MARGIN + INNER, y + 629, "F5   Зберегти     F9   Завантажити", 15, LIGHT, false, 1.)
 		_text(MARGIN, y + 666, "A / D", 16, GOLD, true)
 		_text(MARGIN + 62, y + 666, "Кермо", 16)
 		_text(MARGIN + 155, y + 666, "W / S", 16, GOLD, true)

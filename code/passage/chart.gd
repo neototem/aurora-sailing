@@ -544,6 +544,7 @@ func _overlay()->void:
 	_line(bar+Vector2(scale_len,-4),bar+Vector2(scale_len,6),PALE)
 	_text(bar-Vector2(0,11),unit,14,LIGHT,true)
 	var msg:="A  Точка      X  Прибрати      RS  Зсув      LB / RB  Масштаб      L3  До судна" if _controller else "ЛКМ  Точка      Перетягування  Зсув      ПКМ  Прибрати      Колесо  Масштаб"
+	if not _controller and region.size.x>1160.:msg+="      F5  Зберегти      F9  Завантажити"
 	if region.size.x>960.:_text(Vector2(region.end.x-34.,centre_y+6.),msg,15,LIGHT,false,1.)
 	var base:=Vector2(35,region.end.y-37)
 	var note:="Вітер   ·   куди дме" if field==0 else "Напрям течії" if field==1 else "Слід шхуни"
