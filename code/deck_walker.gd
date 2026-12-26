@@ -6,9 +6,21 @@ const Grid:=preload("res://code/deck_walk_grid.gd")
 const EYE:=1.69
 const SPEED:=1.48
 const SQUEEZE:=.64
+# Stance, not running: shortening the step leaves the soles planted on a heel.
+const MAX_STEP_DIP:=.012 # maximum vertical eye excursion, metres
+const SUPPORT_STEP:=.72 # metres between footfalls on open, flat planks
+const FOOT_DT:=1./60.
+const GRADE_SAMPLE:=.025
 var feet:=Vector2.ZERO
 var velocity:=Vector2.ZERO
 var eye_height:=EYE
+var rendered_eye_height:=EYE
+var stride_phase:=0. # advances only when collision actually admits travel
+var stride_weight:=0.
+var distance_walked:=0.
+# Read-only by convention for optional Foley. Neither resets on boarding.
+var step_serial:=0 # odd/even supports alternate once per actual contact
+var last_step_speed:=0. # planar metres/second at the last completed step
 var input:=Vector2.ZERO
 
 static func floor_height(p:Vector2)->float:
@@ -27,11 +39,11 @@ static func is_clear(p:Vector2)->bool: return cell(p)!=35
 func board(eye:Vector3)->bool:
 	var p:=Vector2(eye.x,eye.z)
 	if not is_clear(p):return false # never snap through a rail to a fallback cell
-	feet=p;eye_height=eye.y-floor_height(p);stop()
+	feet=p;eye_height=eye.y-floor_height(p);rendered_eye_height=eye_height;stride_phase=0.;stop()
 	return true
 
 func stop()->void:
-	input=Vector2.ZERO;velocity=Vector2.ZERO
+	input=Vector2.ZERO;velocity=Vector2.ZERO;stride_weight=0.
 
 func _slide(d:Vector2)->void:
 	# Substeps shorter than half a grid cell and axis sliding prevent corner
@@ -44,13 +56,60 @@ func _slide(d:Vector2)->void:
 		var z:=feet+Vector2(0,h.y)
 		if is_clear(z): feet=z
 
-func move(dt:float,look_yaw:float)->void:
-	if dt<=0.:return
-	var target:=input.limit_length(1.).rotated(look_yaw)*(SQUEEZE if cell(feet)==58 else SPEED)
-	velocity=velocity.move_toward(target,dt*(8. if input.is_zero_approx() else 4.8))
-	_slide(velocity*dt)
+# World rise per metre over the deck in each ship-local axis. Includes the
+# baked sheer and crown, not just the ship origin's heel or a weather preset.
+static func surface_rise(p:Vector2,up_local:Vector3)->Vector2:
+	var dx:=Vector2(GRADE_SAMPLE,0.)
+	var dz:=Vector2(0.,GRADE_SAMPLE)
+	var gx:=(floor_height(p+dx)-floor_height(p-dx))/(2.*GRADE_SAMPLE)
+	var gz:=(floor_height(p+dz)-floor_height(p-dz))/(2.*GRADE_SAMPLE)
+	return Vector2(up_local.x+up_local.y*gx,up_local.z+up_local.y*gz)
 
-func local_eye(ship,dt:float)->Vector3:
+static func footing(direction:Vector2,rise:Vector2)->float:
+	# Climbing takes shorter steps; descending and crossing a heel are cautious
+	# too. Never propel an idle sailor downhill or steer the ship by walking.
+	var along:=direction.dot(rise)
+	return clampf(1.-.98*maxf(along,0.)-.50*maxf(-along,0.)-.62*absf(direction.cross(rise)),.52,1.)
+
+func move(dt:float,look_yaw:float,up_local:=Vector3.UP)->void:
+	if dt<=0.:return
+	var wish:=input.limit_length(1.)
+	if wish.is_zero_approx() and velocity.is_zero_approx():
+		# Stationary in a rolling sea is still stationary on the planks.
+		stride_weight=move_toward(stride_weight,0.,dt*7.)
+		return
+	var local_dir:=wish.normalized()
+	var direction:=local_dir.rotated(look_yaw)
+	# A side-step or a backwards step is not the same stride as walking ahead.
+	var stance:=1.-.19*absf(local_dir.x)-.28*maxf(0.,local_dir.y)
+	var traction:=footing(direction,surface_rise(feet,up_local))
+	var count:=maxi(1,ceili(dt/FOOT_DT-.00001))
+	var h:=dt/float(count)
+	for i in count:
+		var speed:float=SQUEEZE if cell(feet)==58 else SPEED
+		var speed_cap:=speed*stance*traction
+		var target:=direction*wish.length()*speed_cap
+		velocity=velocity.move_toward(target,h*(8. if wish.is_zero_approx() else 4.8))
+		var prev:=feet
+		var expected:=velocity*h
+		_slide(expected)
+		var accepted:=feet-prev
+		# Do not bank a hidden velocity into a mast or push a footfall through a
+		# bulwark. Tangential motion remains free and counts as real travel.
+		if absf(expected.x-accepted.x)>.00001: velocity.x=0.
+		if absf(expected.y-accepted.y)>.00001: velocity.y=0.
+		var travelled:=accepted.length()
+		distance_walked+=travelled
+		var step_len:=SUPPORT_STEP*lerpf(.68,1.,speed_cap/SPEED)
+		var next_phase:=stride_phase+TAU*travelled/step_len
+		if next_phase>=TAU:
+			step_serial+=1
+			last_step_speed=travelled/h
+		stride_phase=fposmod(next_phase,TAU)
+		var weight:=clampf(travelled/(h*SPEED),0.,1.)
+		stride_weight=move_toward(stride_weight,weight,h*(7. if weight<stride_weight else 4.))
+
+func local_eye(ship,dt:float,gait_scale:=1.)->Vector3:
 	var floor_y:=floor_height(feet)
 	var cap:=EYE
 	# Measure the live, raked booms rather than an arbitrary weather or tack
@@ -67,8 +126,12 @@ func local_eye(ship,dt:float)->Vector3:
 			var low:=minf(EYE,lerpf(start.y,end.y,u)-floor_y-.34)
 			cap=minf(cap,lerpf(low,EYE,smoothstep(.22,.86,separation)))
 	# Ease up after a spar. Ease down early, but don't leave a fast-moving
-	# spar inside the eye. No artificial head bob or sideways camera shake.
+	# spar inside the eye. A contact step may lower the eye but never raise it into a spar.
 	if dt>0.:
 		eye_height=lerpf(eye_height,cap,1.-exp(-dt*(12. if cap<eye_height else 3.8)))
 		if cap<EYE-.01: eye_height=minf(eye_height,cap+.035)
-	return Vector3(feet.x,floor_y+eye_height,feet.y)
+	# This is displacement along a *completed* step, not a time oscillator:
+	# no drift, vertical shake, or sideways clipping when stationary at sea.
+	var dip:=.5*(1.-cos(stride_phase))*MAX_STEP_DIP*stride_weight*clampf(gait_scale,0.,1.)
+	rendered_eye_height=eye_height-dip
+	return Vector3(feet.x,floor_y+rendered_eye_height,feet.y)

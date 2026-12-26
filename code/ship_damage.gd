@@ -10,16 +10,28 @@ const ENTRY_ALLOW_MPS := 5.80
 const MAX_FLOOD_M3 := 76.0
 const DISPLACEMENT_M3 := 116.68
 const WATERPLANE_M2 := 84.96
+# Effective bow-seam and hold geometry in metres; gameplay assumptions,
+# not measured construction scantlings. Both heads use the same opening.
+const BREACH_START := .65
+const MAX_BREACH_M2 := .125
+const SEAM_DEPTH_M := .70
+const HOLD_FLOOR_BELOW_SEAM_M := .35
+const HOLD_PLAN_M2 := 53.0
+const DISCHARGE := .62
+const GRAVITY := 9.81
 const BREAK_LIMIT := .25
 var sail := 1.0
 var rudder := 1.0
 var hull := 1.0
 var flood := 0.0
+# Signed, last positive step: intake is positive, discharge is negative.
+var last_breach_flow_m3s := 0.0
 var _rig_pa := 0.0
 var _wet_entry := 0.0
 var _immersion := 0.0
 var _entry_valid := false
 var _crest_peak := 0.0
+var _crest_hull := 1.0
 var _release := 0.0
 
 static func stage(retained:float) -> int:
@@ -48,9 +60,9 @@ func draft_offset() -> float:
 	return -MAX_FLOOD_M3*flood/WATERPLANE_M2
 
 func reset() -> void:
-	sail=1.;rudder=1.;hull=1.;flood=0.
+	sail=1.;rudder=1.;hull=1.;flood=0.;last_breach_flow_m3s=0.
 	_rig_pa=0.;_wet_entry=0.;_immersion=0.;_entry_valid=false
-	_crest_peak=0.;_release=0.
+	_crest_peak=0.;_crest_hull=1.;_release=0.
 
 func sample_rig(exposed:float, apparent_speed:float, incidence:float, fill:float, heel:float) -> void:
 	# Total rig load as an equivalent pressure on the full design sail plan.
@@ -68,6 +80,47 @@ static func _lose(old:float, amount:float) -> float:
 	var next:=maxf(0.,old-maxf(0.,amount))
 	# Below residual strength the supporting seam/stock/plank gives way.
 	return 0. if next <= BREAK_LIMIT else next
+
+func breach_area_m2() -> float:
+	var opening:=clampf((BREACH_START-hull)/BREACH_START,0.,1.)
+	return MAX_BREACH_M2*opening*opening
+
+func _exchange_hold(dt:float) -> void:
+	# No stale/reconstructed sea plane when paused, between samples, or when
+	# this solver runs alone. A dry *bow* does not imply a dry deep seam:
+	# the actual local water height relative to the opening makes that call.
+	last_breach_flow_m3s=0.
+	if not _entry_valid or hull>=BREACH_START: return
+	var k:=DISCHARGE*breach_area_m2()*sqrt(2.*GRAVITY)
+	var outside:=maxf(0.,SEAM_DEPTH_M+_immersion)
+	var initial:=flood*MAX_FLOOD_M3
+	var volume:=initial
+	var lip:=HOLD_PLAN_M2*HOLD_FLOOR_BELOW_SEAM_M
+	var remaining:=dt
+	# Below the opening the vented hold has no water counterpressure. A
+	# dry hole cannot empty water below its sill without a bilge pump.
+	if volume<lip:
+		if outside<=0.: return
+		var rate:=k*sqrt(outside)
+		var to_lip:=(lip-volume)/rate
+		if remaining<to_lip:
+			volume+=rate*remaining
+			remaining=0.
+		else:
+			volume=lip
+			remaining-=to_lip
+	# Above the sill, the opposing water column rises or falls with volume.
+	# Analytic Torricelli step for fixed exterior head across one tick. Stop
+	# exactly at pressure balance: no crossed levels, sign chatter or drift.
+	if remaining>0.:
+		var inside:=maxf(0.,(volume-lip)/HOLD_PLAN_M2)
+		var gap:=outside-inside
+		var root_head:=sqrt(absf(gap))
+		var t:=minf(remaining,2.*HOLD_PLAN_M2*root_head/k)
+		volume+=signf(gap)*k*t*(root_head-.25*k*t/HOLD_PLAN_M2)
+	volume=clampf(volume,0.,MAX_FLOOD_M3)
+	flood=volume/MAX_FLOOD_M3
+	last_breach_flow_m3s=(volume-initial)/dt
 
 func step(nav,dt:float) -> void:
 	if dt <= 0.: return
@@ -90,7 +143,12 @@ func step(nav,dt:float) -> void:
 		# isn't one impact per frame; only the excess above that crest's peak
 		# contributes. Moderate sea or heaving-to below steerage adds no damage.
 		var ratio:=_wet_entry/ENTRY_ALLOW_MPS
-		var overload:=clampf(ratio*ratio-1.,0.,4.)*smoothstep(-.35,.35,_immersion)*smoothstep(3.2,6.0,speed)
+		# A working seam loses proof pressure as support is lost. Freeze
+		# that capacity for each encounter; damage within a single crest
+		# must not recursively amplify the same unchanged pressure.
+		if _crest_peak==0.: _crest_hull=hull
+		var residual_plank:=lerpf(.65,1.,clampf((_crest_hull-BREAK_LIMIT)/(1.-BREAK_LIMIT),0.,1.))
+		var overload:=clampf(ratio*ratio/residual_plank-1.,0.,4.)*smoothstep(-.35,.35,_immersion)*smoothstep(3.2,6.0,speed)
 		if overload>_crest_peak:
 			hull=_lose(hull,.032*(overload-_crest_peak))
 			_crest_peak=overload
@@ -99,13 +157,5 @@ func step(nav,dt:float) -> void:
 			if _release>=.24: _crest_peak=0.
 		else:
 			_release=0.
-	# Only a material breach below the waterline lets water into the hold;
-	# deck spray/overwash alone is not ingress. Bounded vented compartment,
-	# constant planform, no automatic repair or ticking damage in sound wood.
-	if hull<.65 and flood<1.:
-		var breach:float=(.65-hull)/.65
-		var area:=.125*breach*breach
-		var head:=maxf(0.,(.70+.30*clampf(_immersion,-1.,1.))*(1.-flood))
-		var inflow:=.62*area*sqrt(2.*9.81*head)
-		flood=minf(1.,flood+dt*inflow/MAX_FLOOD_M3)
+	_exchange_hold(dt)
 	_rig_pa=0.;_wet_entry=0.;_immersion=0.;_entry_valid=false
