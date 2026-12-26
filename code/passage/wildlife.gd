@@ -59,6 +59,7 @@ func setup(water,common,gulls,school,clock,bus:StringName)->void:
 	_rng.seed=1901072
 	subjects=[pod,whale,bird]
 	add_child(surface)
+	surface.water=water
 	surface.setup(water.mat,bus)
 	for body in subjects:
 		add_child(body)
@@ -66,7 +67,11 @@ func setup(water,common,gulls,school,clock,bus:StringName)->void:
 		body.surface_event.connect(surface.cue)
 	whale.launch.connect(surface.cue)
 	add_child(optics)
-	optics.setup(water,[pod,whale])
+	optics.setup(water,[pod,whale,common])
+	_common.surface_event.connect(_common_crossing)
+
+func _common_crossing(point:Vector3,velocity:Vector3,size_m:float,kind:String)->void:
+	if enabled and is_inside_tree():surface.cue(point,velocity,size_m,kind)
 
 func _schedule(dt:float,nav,night:float)->void:
 	elapsed+=dt
@@ -108,8 +113,7 @@ func target(id:int)->Vector3:
 		if point.y< -7.5:return Vector3.INF
 		return point
 	if id==COMMON and _common.age>1. and _common.age<28.:
-		var p:Vector2=_common.loc[0]
-		return Vector3(p.x,_water.surface(p.x,p.y)+_common.relative_y[0],p.y)
+		return _common.bodies[0].position
 	if id==GULL:
 		for b in _gulls.birds:
 			if b.active and b.pivot.visible and b.pivot.scale.x>.32:return b.pivot.global_position
@@ -281,5 +285,6 @@ func step(dt:float,nav,cam:Camera3D,night:float,quality:int)->void:
 	if watching:_observe(dt,nav,cam)
 	var shapes:Array[Vector4]=pod.bodies()
 	shapes.append_array(whale.bodies())
+	if _common.age>=0.:shapes.append_array(_common.silhouettes())
 	optics.step(nav.time,shapes,cam,night,quality)
 	surface.step(dt,nav,cam,night,quality)

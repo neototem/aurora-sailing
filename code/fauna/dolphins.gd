@@ -2,6 +2,8 @@ extends Node3D
 ## Atlantic bottlenose dolphins. The pod swims in world space. The bow wave
 ## is a moving target and the boat, including its rate of turn, an obstacle.
 
+# Horizontal speed is in world coordinates. The vertical component is
+# relative to the moving interface, positive on exit and negative on entry.
 signal surface_event(where: Vector3, velocity: Vector3, size: float, kind: String)
 
 const MODEL := preload("res://art/fauna/dolphin_bottlenose.glb")
@@ -29,6 +31,8 @@ class Swimmer:
 	var vy: float
 	var sea: float
 	var wave_rate: float
+	var chin_gap: float
+	var landed: bool
 	var mode: int
 	var timer: float
 	var launch: float
@@ -209,6 +213,10 @@ func _move(s: Swimmer, side: Vector2, h: float) -> void:
 	var angle := clampf(turn, -steer, steer)
 	# Shed speed for a tight change in bearing and regain it out of the turn.
 	var desired := clampf(s.wish.length(), 1.27, 9.85 - 6.8 * smoothstep(.35, 1.5, absf(turn)))
+	# A low-speed reversal beside the hull needs a tighter turn than a
+	# normal chase. Brake before the swimmer reaches the moving waterline.
+	if absf(turn) > 1.05:
+		desired = minf(desired, lerpf(3.4, 1.27, smoothstep(1.05, 1.94, absf(turn))))
 	var thrust := move_toward(speed, desired, h * (4.3 if desired > speed else 5.6))
 	s.v = old.rotated(angle).normalized() * thrust
 	s.p += (old + s.v) * (.5 * h)
@@ -226,9 +234,32 @@ func _move(s: Swimmer, side: Vector2, h: float) -> void:
 	s.yaw = lerpf(s.yaw, angle / h, 1.0 - exp(-7.75 * h))
 
 
-func _splash(s: Swimmer) -> void:
-	var size := clampf((.54 + absf(s.vy - s.wave_rate) * .184) * s.length_scale, .7, 1.6)
-	surface_event.emit(Vector3(s.p.x, s.sea, s.p.y), Vector3(s.v.x, s.vy, s.v.y), size, "dolphin")
+func _splash(s: Swimmer, point: Vector3, entering: bool, crossing_speed: float) -> void:
+	# A rising crest can swallow a still-ascending animal. Use the measured
+	# crossing for direction and blend its speed with the filtered rate to
+	# reject the water's 60 Hz discretisation at high render frame rates.
+	var normal_speed := s.wave_rate - s.vy if entering else s.vy - s.wave_rate
+	var incidence := clampf(lerpf(maxf(0., normal_speed), crossing_speed, .42), .08, 10.5)
+	var size := clampf((.54 + incidence * .184) * s.length_scale, .7, 1.6)
+	var velocity := Vector3(s.v.x, -incidence if entering else incidence, s.v.y)
+	surface_event.emit(point, velocity, size, "dolphin")
+
+
+func _head_contact(s: Swimmer, dt: float) -> void:
+	# The broad lower jaw wets before the body centre on a head-first dive.
+	# Sample a point on the loft and include its spinal arch as in the skin
+	# shader. Grazing breaths that never clear the chin use the centre probe.
+	var chin := s.body.transform * Vector3(0., -.194 - .5 * s.arch * .68 * .68, -.68)
+	var level: float = _water.surface(chin.x, chin.z)
+	var gap := chin.y - level
+	# The jaw must clear the water before a second probe is meaningful.
+	# Otherwise a small ripple at takeoff would consume the landing cue.
+	if s.chin_gap == -INF and gap <= .12:
+		return
+	if s.chin_gap > .0 and gap <= .0:
+		s.landed = true
+		_splash(s, Vector3(chin.x, level, chin.z), true, (s.chin_gap - gap) / dt)
+	s.chin_gap = gap
 
 
 func _dive(s: Swimmer) -> void:
@@ -237,7 +268,7 @@ func _dive(s: Swimmer) -> void:
 
 
 func _swim(s: Swimmer, dt: float, storm: float) -> void:
-	# Sample the actual displaced surface once per swimmer per rendered step.
+	# Body-centre probe against the displaced surface.
 	var wave: float = _water.surface(s.p.x, s.p.y)
 	var old_depth := s.sea - s.y
 	var rate := clampf((wave - s.sea) / dt, -3.8, 3.8)
@@ -264,7 +295,8 @@ func _swim(s: Swimmer, dt: float, storm: float) -> void:
 		s.y += (s.vy - .5 * GRAVITY * dt) * dt
 		s.vy -= GRAVITY * dt
 		if s.y <= wave:
-			_splash(s)
+			if not s.landed:
+				_splash(s, Vector3(s.p.x, wave, s.p.y), true, (wave - s.y - old_depth) / dt)
 			_dive(s)
 	else:
 		var drive: float
@@ -289,7 +321,9 @@ func _swim(s: Swimmer, dt: float, storm: float) -> void:
 				_dive(s)
 				return
 			s.mode = FLIGHT
-			_splash(s)
+			s.chin_gap = -INF
+			s.landed = false
+			_splash(s, Vector3(s.p.x, wave, s.p.y), false, (s.y - wave + old_depth) / dt)
 
 
 func _pose(s: Swimmer, dt: float, quality: int) -> void:
@@ -361,3 +395,5 @@ func step(dt: float, nav, _cam: Camera3D, _night: float, quality: int) -> void:
 	for i in _count:
 		_swim(_pod[i], dt, nav.storm)
 		_pose(_pod[i], dt, quality)
+		if _pod[i].mode == FLIGHT and not _pod[i].landed:
+			_head_contact(_pod[i], dt)

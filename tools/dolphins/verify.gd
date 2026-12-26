@@ -17,6 +17,10 @@ var min_peer := INF
 var max_speed := .0
 var peak := -INF
 var samples := 0
+var airborne := {}
+var jaw_hits := 0
+var wave_crossings := 0
+var rough_contacts := 0
 
 
 func _initialize() -> void:
@@ -33,6 +37,50 @@ func on_contact(pos: Vector3, velocity: Vector3, spread: float, kind: String) ->
 	check(kind == "dolphin" and spread >= .7 and spread <= 1.6, "invalid contact")
 	check(velocity.is_finite() and velocity.length() <= 17.0, "invalid splash velocity")
 	check(absf(water.surface(pos.x, pos.z) - pos.y) < .002, "splash off displaced surface")
+	# Reconstruct each crossing pair independently from the event ordering.
+	# The closest swimmer is unique even when two animals jump together.
+	var slot := -1
+	var nearest := INF
+	for i in pod._count:
+		var distance := pod._pod[i].p.distance_to(Vector2(pos.x, pos.z))
+		if distance < nearest:
+			nearest = distance
+			slot = i
+	check(nearest < .84 and slot >= 0, "contact detached from swimmer")
+	if slot < 0:
+		return
+	var s := pod._pod[slot]
+	if airborne.has(slot):
+		check(velocity.y < .0, "entry marked as exit on a rising wave")
+		airborne.erase(slot)
+		if nearest > .1:
+			jaw_hits += 1
+			check(s.y > s.sea and s.chin_gap > .0, "head entry after body immersion")
+	else:
+		check(velocity.y > .0, "exit marked as entry on a falling wave")
+		airborne[slot] = true
+	if velocity.y * s.vy < .0:
+		wave_crossings += 1
+	if nav.sea > 1.9:
+		rough_contacts += 1
+
+
+func check_reversal() -> void:
+	# A reverse turn two body lengths abeam must brake into the turn,
+	# without snapping the velocity vector against the hull backstop.
+	var s := pod._pod[0]
+	pod._ship = Vector2.ZERO
+	pod._bow = Vector2.UP
+	pod._drift = Vector2.ZERO
+	pod._turn = .0
+	s.p = Vector2(6.65, .0)
+	s.v = Vector2(-3.05, .0)
+	s.wish = Vector2(5., -1.)
+	for tick in 32:
+		var previous := s.v
+		pod._move(s, Vector2.RIGHT, 1. / 30.)
+		check(s.v.distance_to(previous) * 30. < 10., "hull-induced turn discontinuity")
+		check(s.p.x > 5.1, "reversal crossed the shoulder")
 
 
 func run() -> void:
@@ -144,6 +192,11 @@ func run() -> void:
 			check(pod.target().is_finite(), "disappeared during jump")
 	check(stopped and events >= previous + 2 and events % 2 == 0 and pod.bodies().is_empty(),
 			"interrupted jump did not finish")
+	check(airborne.is_empty() and jaw_hits > 0, "incomplete crossing pair or late head contacts")
+	check(rough_contacts >= 4 and wave_crossings > 0, "missed rough-water relative contacts")
+	check_reversal()
+	print("TURSIOPS early head entries=%d opposing wave crossings=%d rough contacts=%d" %
+			[jaw_hits, wave_crossings, rough_contacts])
 	print("TURSIOPS samples=%d contacts=%d bow_apex=%.3fm hull_radius=%.4f peer=%.2fm speed=%.2fm/s" %
 			[samples, events, peak, min_hull, min_peer, max_speed])
 	for error in errors:

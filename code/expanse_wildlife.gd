@@ -1,7 +1,9 @@
 extends Node3D
 ## A passing group of short-beaked common dolphins. The schooner can draw
 ## their interest briefly; it does not own their positions or carry them as
-## children. Only the above-water portion is visible through the opaque sea.
+## children. Crossings are measured relative to the local free surface, at
+## the simulation rate, regardless of camera distance and draw frequency.
+signal surface_event(point:Vector3,speed:Vector3,scale_m:float,kind:String)
 const DOLPHIN := preload("res://art/expanse_wildlife_dolphin.glb")
 const SKIN := preload("res://shaders/expanse_wildlife_skin.gdshader")
 const TICK := 1.0/30.0
@@ -9,7 +11,7 @@ const SPACING := [0.0, 2.9, -3.2]
 const AHEAD := [0.0, -4.4, 2.1]
 const LENGTH := [1.0, .91, .96]
 const HIDDEN_DEPTH := -1.65
-const FX_CAP := 72
+const BACK_DEPTH := -.144
 var bodies:Array[Node3D]=[]
 var skins:Array[ShaderMaterial]=[]
 var loc:Array[Vector2]=[]
@@ -17,9 +19,6 @@ var velocity:Array[Vector2]=[]
 var relative_y:Array[float]=[]
 var rise_rate:Array[float]=[]
 var ages:Array[float]=[]
-var touches:Array[int]=[]
-var droplets:MultiMesh
-var spray_batch:=MultiMeshInstance3D.new()
 var splash: Array[Dictionary]=[]
 var age:float=-1.0
 var clock:=0.0
@@ -45,7 +44,7 @@ func _ready()->void:
 		var mat:=ShaderMaterial.new()
 		mat.shader=SKIN
 		mesh.material_override=mat
-		mesh.layers=2 # Do not reflect a submerged animal in the ship-only mirror.
+		mesh.layers=4 # The refraction pass adds layer 8 when it is present.
 		mesh.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mesh.extra_cull_margin=.5
 		body.name="Delphinus%d"%(i+1)
@@ -53,19 +52,7 @@ func _ready()->void:
 		body.visible=false
 		bodies.append(body); skins.append(mat)
 		loc.append(Vector2.ZERO); velocity.append(Vector2.ZERO)
-		relative_y.append(-2.); rise_rate.append(0.); ages.append(0.); touches.append(-1)
-	var drop_mesh:=SphereMesh.new()
-	drop_mesh.radius=.5; drop_mesh.height=1.; drop_mesh.radial_segments=5; drop_mesh.rings=1
-	var drop_mat:=StandardMaterial3D.new()
-	drop_mat.albedo_color=Color(.59,.72,.69); drop_mat.roughness=.29
-	drop_mesh.material=drop_mat
-	droplets=MultiMesh.new()
-	droplets.transform_format=MultiMesh.TRANSFORM_3D; droplets.mesh=drop_mesh
-	droplets.instance_count=FX_CAP; droplets.visible_instance_count=0
-	spray_batch.multimesh=droplets; spray_batch.layers=2
-	spray_batch.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(spray_batch)
-
+		relative_y.append(-2.); rise_rate.append(0.); ages.append(0.)
 # A stable, repeatable sequence, independent of the engine/global RNG.
 static func unit(n:int)->float:
 	var a:int=posmod(n,2147483647)
@@ -79,7 +66,7 @@ func translate_domain(shift:Vector2)->void:
 		loc[i]-=shift
 		bodies[i].position-=Vector3(shift.x,0.,shift.y)
 	for fx in splash:
-		fx["p"]=Vector3(fx.p)-Vector3(shift.x,0.,shift.y)
+		fx["p"]=Vector2(fx.p)-shift
 
 func _open(p:Vector2,heading:Vector2,speed:float)->void:
 	serial+=1; age=0.; closed=false
@@ -92,14 +79,14 @@ func _open(p:Vector2,heading:Vector2,speed:float)->void:
 	for i in 3:
 		loc[i]=p+heading*(22.+AHEAD[i])+side*(24.+SPACING[i])
 		velocity[i]=(heading*.78-side*.60).normalized()*clampf(speed+1.,3.8,8.2)
-		ages[i]=0.; relative_y[i]=HIDDEN_DEPTH; rise_rate[i]=0.; touches[i]=-1
+		ages[i]=0.; relative_y[i]=HIDDEN_DEPTH; rise_rate[i]=0.
 
 func _finish(t:float,metres:float)->void:
 	age=-1.; closed=false
 	next_time=t+180.+unit(317*serial)*170.
 	next_m=metres+650.+unit(777*serial)*700.
 	for body in bodies:body.visible=false
-	splash.clear(); droplets.visible_instance_count=0
+	splash.clear()
 
 static func arc(t:float,phase:float,index:int)->Vector2:
 	# C1 pulse: finite entry/dive rate and zero slope at full depth and
@@ -148,7 +135,18 @@ func _tick(dt:float,p:Vector2,heading:Vector2,speed:float,storm:float,metres:flo
 		var envelope:=smoothstep(.7,2.4,age)*(1.-smoothstep(26.,29.4,age))
 		var clearance:=1.-(1.-smoothstep(3.8,5.9,absf(beam)))*near_stem
 		var y:=lerpf(HIDDEN_DEPTH,stroke.x,envelope*clearance)
-		rise_rate[i]=(y-relative_y[i])/dt
+		# Interpolate the dorsal waterline crossing, never a window of
+		# consecutive poses. A dive close to the hull can skip a breath.
+		var old:=relative_y[i]
+		rise_rate[i]=(y-old)/dt
+		var cut:=BACK_DEPTH*float(LENGTH[i])
+		if (old<cut)!=(y<cut):
+			var f:=(cut-old)/(y-old)
+			var horizontal:=velocity[i]
+			var hit:=loc[i]-horizontal*(dt*(1.-f))
+			var strength:=clampf(absf(rise_rate[i])*.28+.51,.53,1.44)
+			splash.append({"p":hit,"speed":Vector3(horizontal.x,rise_rate[i],horizontal.y),
+					"size":strength*(.62 if y>old else 1.)*float(LENGTH[i])})
 		relative_y[i]=y
 
 func _height(water,p:Vector2,nav)->float:
@@ -161,13 +159,9 @@ func _show(nav,water,cam:Camera3D,q:int)->void:
 		var remainder:=clampf(float(nav.time)-clock,0.,TICK)
 		var p:=loc[i]+velocity[i]*remainder
 		var y:=relative_y[i]+rise_rate[i]*remainder
-		var can_draw:bool=y>-.97 and eye.distance_squared_to(p)<[8100.,14400.,22500.][q]
+		var can_draw:bool=(q>0 or y>-.97) and eye.distance_squared_to(p)<[8100.,14400.,22500.][q]
 		var b:=bodies[i]
 		b.visible=can_draw
-		var u:=ages[i]+base_phase*.45+float(i)*.92
-		var period:float=[5.45,6.17,5.83][i]
-		var cycle:=floori(u/period)
-		var contact:=age>2. and y<=-.16 and y>-.81 and fposmod(u,period)>.8
 		if not can_draw:continue
 		var surface:=_height(water,p,nav)
 		var axis:=velocity[i].normalized()
@@ -177,35 +171,22 @@ func _show(nav,water,cam:Camera3D,q:int)->void:
 		b.transform=Transform3D(base.scaled_local(Vector3.ONE*float(LENGTH[i])),Vector3(p.x,surface+y,p.y))
 		skins[i].set_shader_parameter("stroke",(ages[i]+remainder)*(7.4+.15*i)+base_phase+i)
 		skins[i].set_shader_parameter("drive",1.-.70*smoothstep(-.28,.65,y))
-		if contact and q>0 and touches[i]!=cycle:
-			touches[i]=cycle
-			var edge:=p+axis*.55
-			splash.append({"p":Vector3(edge.x,surface,edge.y),"axis":axis,"t":clock,
-					"seed":serial*101+cycle*19+i*3})
 
-func _spray(q:int)->void:
-	if splash.is_empty():return
-	var drawn:=0
-	for k in range(splash.size()-1,-1,-1):
-		var fx:Dictionary=splash[k]
-		var t:float=clock-fx.t
-		if t>.56:
-			splash.remove_at(k);continue
-		if q==0:continue
-		var ax:Vector2=fx.axis
-		var side:=Vector2(-ax.y,ax.x)
-		for j in (13 if q==2 else 7):
-			var n:int=fx.seed*131+j*97
-			var phi:=TAU*unit(n)
-			var flat:=ax*(1.4+.8*cos(phi))+side*(2.8*sin(phi))
-			var vz:=1.05+1.46*unit(n+79)
-			var height:=t*(vz-4.90*t)
-			if height<=.015 or drawn>=FX_CAP:continue
-			var off:=Vector3(flat.x*t,height,flat.y*t)
-			var rad:float=(.020+.047*unit(n+158))*(1.-smoothstep(.25,.57,t))
-			var basis:=Basis.from_scale(Vector3(rad,rad*(1.5+.5*unit(n+237)),rad))
-			droplets.set_instance_transform(drawn,Transform3D(basis,Vector3(fx.p)+off));drawn+=1
-	droplets.visible_instance_count=drawn
+func _emit(water,nav)->void:
+	for fx in splash:
+		var p:Vector2=fx.p
+		var hit:=Vector3(p.x,_height(water,p,nav),p.y)
+		surface_event.emit(hit,fx.speed,fx.size,"dolphin")
+	splash.clear()
+
+func silhouettes()->Array[Vector4]:
+	var result:Array[Vector4]=[]
+	if age>=0.:
+		for i in bodies.size():
+			if not bodies[i].visible:continue
+			var pos:=bodies[i].position
+			result.append(Vector4(pos.x,pos.y,pos.z,2.28*float(LENGTH[i])))
+	return result
 
 func step(nav,water,cam:Camera3D,quality:int)->void:
 	var now:=float(nav.time)
@@ -214,7 +195,7 @@ func step(nav,water,cam:Camera3D,quality:int)->void:
 	var metres:=float(nav.miles)*1852.
 	if last_t<0. or now<last_t:
 		age=-1.; clock=now; next_time=now+32.; next_m=metres+145.; serial=0
-		splash.clear(); droplets.visible_instance_count=0
+		splash.clear()
 		for b in bodies:b.visible=false
 		last_t=now;last_pos=p;last_forward=axis;last_speed=nav.speed;last_storm=nav.storm;last_metres=metres
 	if now-clock>2.0:
@@ -226,4 +207,5 @@ func step(nav,water,cam:Camera3D,quality:int)->void:
 		_tick(TICK,last_pos.lerp(p,f),last_forward.slerp(axis,f),lerpf(last_speed,nav.speed,f),lerpf(last_storm,nav.storm,f),lerpf(last_metres,metres,f))
 	last_t=now;last_pos=p;last_forward=axis;last_speed=nav.speed;last_storm=nav.storm;last_metres=metres
 	var q:=clampi(quality,0,2)
-	_show(nav,water,cam,q); _spray(q)
+	_show(nav,water,cam,q)
+	if not splash.is_empty():_emit(water,nav)

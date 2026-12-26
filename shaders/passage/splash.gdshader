@@ -16,10 +16,10 @@ void vertex(){
  float angle=s.x*6.283185;
  vec2 rad=vec2(cos(angle),sin(angle));
  float mass=s.y*s.y;
- float t=age-s.z*min(.225,.085*size_m);
+ float t=age-fract(17.29*s.z+18.73*s.y)*min(.244,.096*size_m);
  float spread=.46+.79*s.w;
  float energy=sqrt(size_m);
- float lift=energy*(.915+3.53*s.z);
+ float lift=energy*(.86+3.59*s.z)*clamp(.74+.046*abs(source_speed.y),.74,1.16);
  float sideways=energy*(.41+1.97*s.w);
  float incoming=source_speed.y<0.?1.:.58;
  vec3 u=vec3(rad.x*sideways,lift,rad.y*sideways)*incoming;
@@ -42,12 +42,13 @@ void vertex(){
  vec2 along=normalize(projected.xy+vec2(.0001,.0001));
  vec2 right=vec2(along.y,-along.x);
  float pixel=max(.0001,-center.z*2./(abs(PROJECTION_MATRIX[1][1])*VIEWPORT_SIZE.y));
- float spray=smoothstep(.27,.56,mass);
- float vapor=smoothstep(.71,.86,mass);
- float width=(.0035+.012*s.x*s.x+.047*spray+.163*vapor*(.28+f))*energy;
+ float spray=smoothstep(.41,.77,mass);
+ float vapor=smoothstep(.78,.84,mass);
+ float width=(.0018+.0062*s.w*s.w+.011*spray+.27*vapor*(.38+f))*energy;
  float radius=max(width,.813*pixel);
- density*=min(1.,width/radius)*mix(.71,.399,spray)*mix(1.,.24,vapor)*smoothstep(.3,1.65,-center.z);
- float extent=radius+min(.092,length(projected.xy)*.0053)+.013*spray;
+ density*=min(1.,width/radius)*mix(.76,.43,spray)*mix(1.,.079,vapor)*smoothstep(.3,1.65,-center.z);
+ float extent=radius+min(.092,length(projected.xy)*(.0048+.008*spray))+.017*spray;
+ if(density<.00085){radius=0.;extent=0.;}
  VERTEX=center+vec3(VERTEX.x*right*radius+VERTEX.y*along*extent,0.);
  hash_cell=s.xyz;
 }
@@ -55,10 +56,12 @@ void fragment(){
  vec2 st=UV*2.-1.;
  float r2=dot(st,st);
  float froth=1.-smoothstep(.06,.93,r2);
- if(fine>.21){
+ if(fine>.51){
   vec4 grain=texture(foam,UV*.29+hash_cell.xy+vec2(0.,age*.015));
   float clouds=texture(foam,UV*.67-hash_cell.yz).r;
-  froth*=smoothstep(.261,.72,.56*grain.b+.44*clouds+.069-.193*r2);
+  float filaments=texture(foam,UV*vec2(.24,.096)+hash_cell.xz).r;
+  float detail=grain.b*.36+clouds*.29+filaments*.35;
+  froth*=smoothstep(.362,.63,detail+.065-.127*r2);
   float background=textureLod(depth_capture,SCREEN_UV,0.).r;
   vec4 z=INV_PROJECTION_MATRIX*vec4(SCREEN_UV*2.-1.,mix(CLIP_SPACE_FAR,1.,background),1.);
   froth*=smoothstep(.0,.124,VERTEX.z-z.z/max(z.w,.000001));

@@ -68,13 +68,13 @@ void vertex() {
 	vec2 axis = vel/max(length(vel),0.0001);
 	if (dot(axis,axis) < 0.01) { axis=vec2(0.0,1.0); }
 	float pixel = max(0.0001,-view_p.z*2.0/(abs(PROJECTION_MATRIX[1][1])*VIEWPORT_SIZE.y));
-	float width = (0.006+0.042*r.y*r.y)*(1.0-0.41*age);
+	float width = (0.004+0.024*r.y*r.y)*(1.0-0.41*age);
 	// Dense sheets tear into finer droplets while entrained mist expands.
-	width += sheet*(0.049+0.109*r.z)*(0.81-0.25*min(age,1.0))*(1.0-0.19*seed.w);
-	width += mist*(0.105+0.20*r.z+0.48*age);
+	width += sheet*(0.026+0.057*r.z)*(0.81-0.25*min(age,1.0))*(1.0-0.19*seed.w);
+	width += mist*(0.17+0.29*r.z+0.59*age);
 	float diameter = max(width,1.44*pixel);
-	float extent = diameter + min(length(vel)*mix(0.014,0.007,mist),0.45) + sheet*0.065;
-	opacity *= mix(0.86,0.63-0.20*smoothstep(0.12,0.53,age),sheet)*(1.0-0.903*mist)*min(1.0,1.45*width/diameter)*coverage;
+	float extent = diameter + min(length(vel)*mix(0.014,0.007,mist),0.45) + sheet*0.092;
+	opacity *= mix(0.86,0.63-0.20*smoothstep(0.12,0.53,age),sheet)*(1.0-0.944*mist)*min(1.0,1.45*width/diameter)*coverage;
 	opacity *= smoothstep(0.52,2.15,-view_p.z);
 	if (opacity < 0.0009) { diameter=0.0; extent=0.0; }
 	vec2 q = UV-0.5;
@@ -100,7 +100,7 @@ void fragment() {
 		float grain=texture(turbulence,UV*0.62-shift).r;
 		float density=cloud*0.68+grain*0.32;
 		if(particle.y<1.5){
-			mask *= smoothstep(0.24,0.68,density+0.12-0.18*d);
+			mask *= smoothstep(0.32,0.64,density+0.073-0.13*d);
 		}else{
 			mask = pow(mask,1.2)*smoothstep(0.23,0.72,density);
 		}

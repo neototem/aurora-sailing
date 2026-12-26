@@ -3,13 +3,15 @@ extends Node3D
 ## are left at the crossing, never parented to the moving animal or the hull.
 signal pressure_pulse(point:Vector2,radius:float,velocity:float)
 const SPRAY=preload("res://shaders/passage/splash.gdshader")
+const SHEET=preload("res://shaders/passage/sheet.gdshader")
 const WATER=preload("res://art/audio/fauna/splash.wav")
 const SLAM=preload("res://art/audio/fauna/breach.wav")
 const BLOW=preload("res://art/audio/fauna/breath.wav")
 const CALL=preload("res://art/audio/fauna/call.wav")
 const POOL:=8
 const LIMIT:=12
-const CAP:=1584
+const CAP:=3680
+var water
 var pools:Array[MultiMeshInstance3D]=[]
 var air:Vector3
 var shade:Vector3
@@ -34,6 +36,9 @@ func setup(sea:ShaderMaterial,bus:StringName)->void:
 	material=sea
 	var quad:=QuadMesh.new()
 	quad.size=Vector2(2.,2.)
+	var rim:=PlaneMesh.new()
+	rim.subdivide_width=111
+	rim.subdivide_depth=13
 	row.resize(LIMIT)
 	cells.resize(LIMIT)
 	var rand:=RandomNumberGenerator.new()
@@ -59,6 +64,17 @@ func setup(sea:ShaderMaterial,bus:StringName)->void:
 		plume.visible=false
 		pools.append(plume)
 		add_child(plume)
+		var lip:=MeshInstance3D.new()
+		lip.name="Rim"
+		lip.mesh=rim
+		lip.layers=2
+		lip.custom_aabb=batch.custom_aabb
+		lip.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var lace:=ShaderMaterial.new()
+		lace.shader=SHEET
+		lace.set_shader_parameter("foam",sea.get_shader_parameter("detail"))
+		lip.material_override=lace
+		plume.add_child(lip)
 		var voice:=AudioStreamPlayer3D.new()
 		voice.bus=bus
 		voice.max_db=-3.
@@ -100,14 +116,18 @@ func cue(point:Vector3,velocity:Vector3,size:float,kind:String)->void:
 		plume.visible=true
 		plume.set_meta("when",_time)
 		plume.set_meta("life",2.65 if whale else 1.35)
-		var mat:=plume.material_override as ShaderMaterial
-		mat.set_shader_parameter("source_speed",velocity)
-		mat.set_shader_parameter("air",air)
-		mat.set_shader_parameter("age",.014)
-		mat.set_shader_parameter("sheen",shade)
-		mat.set_shader_parameter("size_m",size)
-		mat.set_shader_parameter("scatter_seed",_uid*.284)
-		plume.multimesh.visible_instance_count=mini(CAP,roundi((247 if not whale else 1512)*[.31,.63,1.][tier]))
+		var lip:=plume.get_node("Rim") as MeshInstance3D
+		lip.visible=tier>0
+		lip.set_meta("life",.98*sqrt(size) if velocity.y<0. else .6*sqrt(size))
+		lip.material_override.set_shader_parameter("heave",.0)
+		for mat in [plume.material_override,lip.material_override]:
+			mat.set_shader_parameter("source_speed",velocity)
+			mat.set_shader_parameter("air",air)
+			mat.set_shader_parameter("age",.014)
+			mat.set_shader_parameter("sheen",shade)
+			mat.set_shader_parameter("size_m",size)
+			mat.set_shader_parameter("scatter_seed",_uid*.284)
+		plume.multimesh.visible_instance_count=mini(CAP,roundi((758 if not whale else 3552)*[.22,.57,1.][tier]))
 	if _paused or kind=="rise":return
 	if kind=="dolphin":
 		if _time-_last_wet<.22:return
@@ -162,6 +182,15 @@ func step(dt:float,nav,camera:Camera3D,night:float,quality:int)->void:
 		else:
 			plume.material_override.set_shader_parameter("age",t)
 			plume.material_override.set_shader_parameter("sheen",shade)
+			var lip:=plume.get_node("Rim") as MeshInstance3D
+			lip.visible=tier>0 and t<float(lip.get_meta("life"))
+			if lip.visible:
+				lip.material_override.set_shader_parameter("age",t)
+				lip.material_override.set_shader_parameter("sheen",shade)
+				if water!=null:
+					var p:=plume.position
+					var dy:=clampf(water.surface(p.x,p.z)-p.y,-.64,.64)
+					lip.material_override.set_shader_parameter("heave",dy)
 	_sounds()
 	if rings.is_empty() and _last_rings==0:return
 	var flow:Vector2=nav.climate.current*dt
