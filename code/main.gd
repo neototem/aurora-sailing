@@ -45,6 +45,9 @@ var hidden := false
 var last_window_mode := DisplayServer.WINDOW_MODE_MAXIMIZED
 var settings_path := "user://helm.cfg"
 var testing := false
+# A window event can arrive while this scene is still wiring its children.
+var _world_ready := false
+var _restore_fullscreen := false
 var voyage
 var step_timer := 0.
 const FIXED := 1./60.
@@ -53,9 +56,6 @@ func _ready() -> void:
 	testing = get_tree().current_scene!=self or OS.get_cmdline_user_args().has("--qa")
 	voyage=preload("res://code/passage/voyage.gd").new(testing)
 	if not testing:
-		var flags := OS.get_cmdline_args()
-		if DisplayServer.get_name()!="headless" and not ("--resolution" in flags or "-w" in flags or "--windowed" in flags or "-f" in flags or "--fullscreen" in flags):
-			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED)
 		read_settings()
 	if not testing or "--live" in OS.get_cmdline_user_args():
 		start_live()
@@ -65,6 +65,8 @@ func _ready() -> void:
 	water.name="Water"
 	spray.name="Weather"
 	ui.name="Instruments"
+	# Adding Water synchronously builds its first grid and reflection viewport.
+	water.quality_level=quality
 	for part in [sky,water,ship,camera,spray,ui]: add_child(part)
 	add_child(wake)
 	wake.configure(water.mat)
@@ -98,6 +100,20 @@ func _ready() -> void:
 	draw_world(0.)
 	instruments()
 	get_viewport().size_changed.connect(_on_viewport_size_changed, CONNECT_DEFERRED)
+	_world_ready = true
+	if not testing and DisplayServer.get_name() != "headless":
+		_apply_startup_window.call_deferred()
+
+func _apply_startup_window() -> void:
+	# AppKit can synchronously deliver resize/draw callbacks. Never change
+	# window mode until the boat, lighting, water and input are all connected.
+	if not _world_ready or not is_inside_tree(): return
+	if _restore_fullscreen:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+		return
+	var flags := OS.get_cmdline_args()
+	if not ("--resolution" in flags or "-w" in flags or "--windowed" in flags or "-f" in flags or "--fullscreen" in flags):
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED)
 
 func _setup_encounters()->void:
 	wildlife.name="LivingSea"
@@ -127,6 +143,7 @@ func start_live()->void:
 	light_mode=sun_clock.current_mode
 
 func _on_viewport_size_changed() -> void:
+	if not _world_ready or not is_inside_tree(): return
 	if paused:
 		# The simulation clock is frozen, but the projection/aspect must follow
 		# a window resize or fullscreen change, including the planar reflection.
@@ -152,8 +169,7 @@ func read_settings() -> void:
 	choose_startup_quality(OS.get_name(),cfg,OS.get_cmdline_user_args())
 	if loaded:
 		muted=bool(cfg.get_value("sound","muted",false))
-		if cfg.get_value("display","fullscreen",false):
-			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+	_restore_fullscreen = bool(cfg.get_value("display","fullscreen",false))
 
 func save_settings() -> void:
 	if testing:return
@@ -270,6 +286,7 @@ func action(cmd:String) -> void:
 	instruments()
 
 func _input(event:InputEvent) -> void:
+	if not _world_ready or not is_inside_tree(): return
 	if chart.visible:
 		var cmd:String=chart.handle(event)
 		if not cmd.is_empty():action(cmd)
@@ -384,6 +401,7 @@ func instruments() -> void:
 		"hidden":hidden,"quality":quality,"walking":camera.walking,"wheel_reach":camera.helm_reach()})
 
 func _process(dt:float) -> void:
+	if not _world_ready or not is_inside_tree(): return
 	dt=minf(.16667,dt)
 	var pad:Vector2=controls.sample(dt,paused or chart.visible,camera,wildlife)
 	if not paused:
