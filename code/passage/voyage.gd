@@ -131,16 +131,19 @@ func _read(name:String,shape:Dictionary)->Dictionary:
 	if candidate is Dictionary and _valid(candidate,shape):return candidate
 	return {}
 
-# A checksum-valid but unsupported checkpoint is not a torn/truncated write.
-# Do not discard it even when this executable cannot decode its version/shape.
+# A recognizable future-version prefix or checksum-valid unsupported shape
+# is not safe to discard just because this executable cannot decode it.
 # Bound reads exactly as in _read; a recognised oversized file is also protected.
 func _intact_unreadable(name:String)->bool:
 	var stream:=FileAccess.open("user://"+name,FileAccess.READ)
 	if stream==null:return FileAccess.file_exists("user://"+name)
 	var length:=stream.get_length()
-	if length<=HEADER or stream.get_32()!=MAGIC:return false
+	if length<8 or stream.get_32()!=MAGIC:return false
+	# Magic + version are the only shared prefix we may interpret for a
+	# future format. It may use a shorter or wholly different envelope.
+	if stream.get_32()!=VERSION:return true
+	if length<=HEADER:return false
 	if length>LIMIT:return true
-	stream.get_32()
 	var expected:=stream.get_buffer(32)
 	var bytes:=stream.get_buffer(length-HEADER)
 	return not bytes.is_empty() and _digest(bytes)==expected

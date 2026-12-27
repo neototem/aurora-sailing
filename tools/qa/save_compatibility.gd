@@ -60,6 +60,22 @@ func envelope(name:String,version:int,payload:Dictionary):
 	f.store_32(Voyage.MAGIC);f.store_32(version)
 	f.store_buffer(Voyage._digest(body));f.store_buffer(body);f.close()
 
+# Only the common magic/version prefix is defined for a future envelope.
+# A short version marker and a long envelope with non-v1 digest are both
+# legal unknown-version candidates; use the same malformed bytes with v1
+# as negative controls to ensure ordinary corruption recovery remains.
+func irregular_envelope(name:String,version:int,short:bool):
+	var f:=FileAccess.open(PREFIX+name,FileAccess.WRITE)
+	ck(f!=null,"irregular envelope opened "+name)
+	if f==null:return
+	f.store_32(Voyage.MAGIC);f.store_32(version)
+	if not short:
+		var unknown:=PackedByteArray()
+		unknown.resize(Voyage.HEADER+19)
+		unknown.fill(0xa6)
+		f.store_buffer(unknown)
+	f.close()
+
 func state(mark:float,sail:float,flood:float):
 	var n=g.nav
 	n.damage.reset()
@@ -184,6 +200,24 @@ func run():
 	erase(EXT+".bak");before=files(EXT)
 	key(KEY_F5)
 	ck(files(EXT)==before and _blocked(),"unsupported sole primary refusal")
+	# Test every combination of unknown-vs-current version, primary-vs-backup,
+	# and short-vs-different envelope. The future case must not use v1 header,
+	# digest or payload properties to infer whether the existing file is safe.
+	for version in [Voyage.VERSION+17,Voyage.VERSION]:
+		for tail in ["",".bak"]:
+			for short in [true,false]:
+				wipe(EXT)
+				var other:=".bak" if tail=="" else ""
+				envelope(EXT+other,Voyage.VERSION,supported)
+				irregular_envelope(EXT+tail,version,short)
+				before=files(EXT)
+				key(KEY_F5)
+				var tag:="version=%d tail=%s short=%s"%[version,tail,short]
+				if version!=Voyage.VERSION:
+					ck(files(EXT)==before and _blocked() and files(OLD)==rollback_old,"future envelope preserved "+tag)
+				else:
+					ck(notice().contains("збережено") and not path_exists(EXT+".tmp") and \
+						files(EXT).get(".bak","")==before.get(other,"") and files(OLD)==rollback_old,"current corrupt recovery "+tag)
 	# Exercise a supported primary plus corrupt backup and exact legacy backup fallback.
 	wipe(EXT);invalid(EXT+".bak")
 	state(60.,1.,.19);key(KEY_F9)
