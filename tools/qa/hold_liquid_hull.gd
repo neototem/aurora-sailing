@@ -12,7 +12,7 @@ func ck(ok:bool,label:String) -> void:
 	if not ok: failures+=1; printerr("FAILED: ",label)
 func near(a:float,b:float,tol:float,label:String)->void:
 	ck(is_finite(a) and absf(a-b)<=tol,label+" got "+str(a)+" expected "+str(b))
-func sections(n:int) -> Array:
+static func sections(n:int) -> Array:
 	var out:=[]
 	for j in range(Z.size()-1):
 		var dz:float=(Z[j+1]-Z[j])/n
