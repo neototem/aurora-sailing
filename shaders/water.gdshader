@@ -10,6 +10,11 @@ varying vec2 offshore_parcel; // suspended loading, regional optical response
 uniform vec3 offshore_optical_gradient; // regional value and its local x/z gradient (per metre)
 #include "res://shaders/swell.gdshaderinc"
 #include "res://shaders/foundation_sea_glitter.gdshaderinc"
+#include "res://shaders/hold_inspect_ocean.gdshaderinc"
+
+// Standalone water stays intact unless the physical lid has left its seat.
+uniform bool hold_inspect_ocean_mask = false;
+uniform mat4 hold_inspect_world_to_ship = mat4(1.0);
 
 uniform sampler3D swells : filter_linear, repeat_enable;
 uniform sampler3D chop : filter_linear, repeat_enable;
@@ -410,6 +415,15 @@ void fragment(){
  NORMAL=normalize(mat3(VIEW_MATRIX)*N);
  ALBEDO=vec3(1.);
  ROUGHNESS=.062;
+ // wpos is the interpolated world position AFTER the FFT, swell and wake
+ // displacements. grid, shading normals and simulated surface height are not.
+ // Keep the kill after all color/derivative work (including neighboring quads).
+ if (hold_inspect_ocean_mask) {
+  if (dot(r,r) < 144.0) {
+   vec3 h = (hold_inspect_world_to_ship * vec4(wpos,1.0)).xyz;
+   if (aurora_hold_inspect_contains(h)) { discard; }
+  }
+ }
 }
 void light(){
  if(LIGHT_IS_DIRECTIONAL){

@@ -12,6 +12,7 @@ const HORIZON := Vector3.UP
 const Walker=preload("res://code/deck_walker.gd")
 var walker=Walker.new()
 var sheet_station=preload("res://code/working_sheet_station.gd").new()
+var hold_inspection=preload("res://code/hold_inspection_station.gd").new()
 var mat_station=preload("res://code/damagecontrol_mat_station.gd").new()
 var sailor=preload("res://code/embodiment_sailor.gd").new()
 var walking:=false
@@ -133,6 +134,7 @@ func set_walk_capture(enable:bool)->void:
 		if free_look: Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
 		elif Input.mouse_mode==Input.MOUSE_MODE_CAPTURED: Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
 	if not free_look:
+		hold_inspection.hide_hint()
 		sheet_station.release()
 		mat_station.release()
 		walker.stop()
@@ -147,7 +149,7 @@ func helm_reach()->bool:
 
 func deck_interact()->void:
 	if walking:
-		if sheet_station.interact(self) or _toggle_pump() or mat_station.interact(self):return
+		if sheet_station.interact(self) or _toggle_pump() or mat_station.interact(self) or hold_inspection.interact(self):return
 		if not helm_reach():return
 		# Take the wheel from where the player actually stands, without jumping
 		# back to a magic camera marker. Re-selecting station C restores defaults.
@@ -166,6 +168,7 @@ func sheet_ease(controls)->float:
 	return sheet_station.ease(self,controls)
 
 func choose(mode: int) -> void:
+	hold_inspection.lean=0.
 	sheet_station.release()
 	mat_station.release()
 	sailor.conceal()
@@ -213,6 +216,7 @@ func place(dt: float, ship: Node3D, nav, water: Callable) -> void:
 	_bind_pump(ship,nav)
 	sheet_station.bind_gear(ship,nav)
 	mat_station.bind_gear(ship,nav)
+	hold_inspection.bind_gear(ship,walker)
 	var aim := _gain(19.0, dt)
 	# Follow an explicit first-person look input on the next drawn frame.
 	# Inertia belongs to the crane, hull and optical zoom, not the player's neck.
@@ -232,6 +236,7 @@ func place(dt: float, ship: Node3D, nav, water: Callable) -> void:
 	_refresh_pump()
 	mat_station.refresh(self)
 	sheet_station.refresh(self)
+	hold_inspection.refresh(self)
 	snap = false
 
 func _crane(dt: float, ship: Node3D, nav, water: Callable) -> void:
@@ -277,7 +282,6 @@ func _deck(ship: Node3D, nav, dt:float) -> void:
 		local=walker.local_eye(ship,dt,_hull_follow)
 		eye_bias=lerpf(eye_bias,0.,1.-exp(-3.8*dt))
 	elif not helm_deck_stance: eye_bias=.165 if view==1 else .233
-	var eye := ship.to_global(local)
 	# The feet follow the real deck rigidly, but a sailor stabilizes their gaze
 	# against high-frequency pitch and heel. No idle head oscillation.
 	# At the wheel, the resting gaze looks a little into the turn.
@@ -285,7 +289,8 @@ func _deck(ship: Node3D, nav, dt:float) -> void:
 	var lead := _course_lead * (1.-smoothstep(.10,.72,absf(yaw))) * minf(distance_scale,1.)
 	var course := Basis(HORIZON, -float(nav.heading) - (lead if view == 2 and not walking and not helm_deck_stance else 0.))
 	var vessel := course * Basis(Vector3.RIGHT, _pitch_sea * 0.64 * _hull_follow) * Basis(Vector3.BACK, roll * 0.36 * _hull_follow)
-	var neck := Basis(HORIZON, -yaw) * Basis(Vector3.RIGHT, pitch - eye_bias)
+	var neck := Basis(HORIZON, -yaw) * Basis(Vector3.RIGHT, hold_inspection.down_pitch(self,pitch) - eye_bias)
 	var pose := (vessel * neck).orthonormalized()
-	global_transform = Transform3D(pose, eye)
-	sailor.pose(self,ship,walker,local,yaw,dt,walking,3 if walking else view)
+	var lean:Vector3=hold_inspection.eye_offset(self,dt,local,ship.global_basis.inverse()*(-pose.z))
+	global_transform = Transform3D(pose, ship.to_global(local+lean))
+	sailor.pose(self,ship,walker,local+Vector3.UP*lean.y,yaw,dt,walking,3 if walking else view)

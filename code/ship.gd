@@ -2,7 +2,23 @@ extends Node3D
 ## Aurora, a two-masted gaff schooner. The deck and hull are baked meshes.
 ## Spar transforms, halyards, sail patches and control lines follow one rig.
 
-const SHIP = preload("res://art/ship.res")
+# Same stock hull buffers and finish order; offline variant removes only six
+# two-bay deck boards and their caulking. The stock scene is not also loaded.
+const SHIP = preload("res://art/hold_inspection_hull.res")
+const HOLD_HATCH := preload("res://art/hold_inspection_gear.glb")
+const HOLD_WATER = preload("res://code/hold_inspection_water.gd")
+var _hold_next_refresh := -1.
+var _hold_last_refresh := -1.
+var hold_lid:MeshInstance3D
+var hold_lining:MeshInstance3D
+var _hold_water:MeshInstance3D
+var _hold_command := false
+var _hold_travel := 0.
+var _hold_clock := -1.
+var _hold_volume := 0.
+var _hold_mask_checked := false
+var _hold_ocean:ShaderMaterial
+var _hold_mask_on := false
 const SPARS = [preload("res://art/spars0.res"),preload("res://art/spars1.res")]
 const BOOM_JAWS = preload("res://art/foundation_ship_boom.glb")
 const TACK_BAIL := Vector3(0.,.197,.382) # top bearing face, jaw-local
@@ -175,6 +191,7 @@ func _ready() -> void:
     add_child(rudder_gear)
     rudder_blade = rudder_gear.get_node("RudderBlade")
     _build_bilge_pump()
+    _build_hold_hatch()
     cloth_grid = _grid(72,64)
     loop_shape = TorusMesh.new()
     loop_shape.outer_radius = 1.
@@ -323,6 +340,103 @@ func bilge_keepout_rect() -> Rect2:
     # fixed coachroof keepout. Never replace the real deck's walkable mask.
     return Rect2(-1.76,2.20,1.71,.50)
 
+# Access is from starboard, clear of the port hinges. Local coords travel with
+# the real hull; the fixed prompt remains reachable with the cover raised.
+func hold_inspect_point() -> Vector3:
+    return Vector3(.92,1.642,.77)
+
+func hold_inspect_prompt_point() -> Vector3:
+    return Vector3(.558,1.769,.77)
+
+func hold_inspect_obstacle() -> Rect2:
+    return Rect2(-.80,.19,1.60,1.31)
+
+func _build_hold_hatch() -> void:
+    var gear:=HOLD_HATCH.instantiate() as Node3D
+    gear.name="InspectionHatch"
+    add_child(gear)
+    var wood:=ShaderMaterial.new()
+    wood.shader=preload("res://shaders/hold_inspection_timber.gdshader")
+    wood.set_shader_parameter("grain",SURFACES[1][0])
+    wood.set_shader_parameter("wear",SURFACES[1][2])
+    for part in gear.find_children("*","MeshInstance3D",true,false):
+        for j in part.mesh.get_surface_count():
+            if part.get_active_material(j).resource_name=="Oiled timber and pitch":
+                part.set_surface_override_material(j,wood)
+    hold_lid=gear.get_node("HatchLid")
+    hold_lining=gear.get_node("HoldLining")
+    hold_lining.visible=false
+
+func is_hold_hatch_open() -> bool:
+    return _hold_command
+
+func set_hold_hatch_open(open:bool) -> void:
+    _hold_command=open
+
+func _secure_hold_hatch() -> void:
+    _hold_command=false
+    _hold_next_refresh=-1.
+    _hold_last_refresh=-1.
+    _hold_travel=0.
+    if hold_lid!=null:hold_lid.rotation.z=0.
+    if hold_lining!=null:hold_lining.visible=false
+    if is_instance_valid(_hold_water):_hold_water.call("conceal")
+    if is_instance_valid(_hold_ocean) and _hold_mask_on:
+        _hold_ocean.set_shader_parameter("hold_inspect_ocean_mask",false)
+    _hold_mask_on=false
+
+func _exit_tree() -> void:
+    # A scene may retain its water material after the inspected ship leaves.
+    if is_instance_valid(_hold_ocean) and _hold_mask_on:
+        _hold_ocean.set_shader_parameter("hold_inspect_ocean_mask",false)
+    _hold_mask_on=false
+    _hold_mask_checked=false
+    _hold_ocean=null
+
+func _step_hold_hatch(t:float) -> void:
+    var dt:=clampf(t-_hold_clock,0.,.12) if _hold_clock>=0. else 0.
+    _hold_clock=t
+    if not _hold_command and _hold_travel<=0.:return
+    _hold_travel=move_toward(_hold_travel,1. if _hold_command else 0.,dt/.77)
+    if _hold_travel<=0.:
+        if not _hold_command:_secure_hold_hatch()
+        return
+    # Rotation is about the real fore-and-aft axis through both fixed pins.
+    hold_lid.rotation.z=smoothstep(0.,1.,_hold_travel)*PI*.5
+    hold_lining.visible=true
+    var host:=get_parent()
+    if not _hold_mask_checked and host!=null and "water" in host:
+        var material=host.water.mat
+        if is_instance_valid(material):
+            _hold_mask_checked=true
+            # The model component can also be inspected without the optional
+            # exterior mask shader. Never write an absent uniform.
+            for u in material.shader.get_shader_uniform_list():
+                if u.name=="hold_inspect_ocean_mask":
+                    _hold_ocean=material;break
+    if _hold_ocean!=null:
+        _hold_ocean.set_shader_parameter("hold_inspect_world_to_ship",global_transform.affine_inverse())
+        if not _hold_mask_on:
+            _hold_ocean.set_shader_parameter("hold_inspect_ocean_mask",true)
+            _hold_mask_on=true
+    if _hold_volume<=0.:
+        if _hold_water!=null:_hold_water.call("conceal")
+        _hold_next_refresh=-1.
+        return
+    if _hold_water==null:
+        _hold_water=HOLD_WATER.new()
+        _hold_water.name="InspectedHoldWater"
+        add_child(_hold_water)
+    # Rendering a moving free surface is deliberately capped at 15 Hz;
+    # ship mass, intake and heel are still advanced by the unaltered solver.
+    if _hold_water!=null and (t>=_hold_next_refresh or t<_hold_last_refresh):
+        _hold_last_refresh=t
+        _hold_next_refresh=t+1./15.
+        # Recover the exact roll in the game's yaw*pitch*roll convention;
+        # never replace the force solver's roll with a camera/horizon angle.
+        var heel:=atan2(transform.basis.x.y,transform.basis.y.y)
+        _hold_water.call("refresh",_hold_volume,heel)
+
 func _build_bilge_pump() -> void:
     pump_gear=BILGE_GEAR.instantiate() as Node3D
     pump_gear.name="BilgePump"
@@ -434,6 +548,8 @@ static func valid_jib_checkpoint(caps)->bool:
     return true
 
 func restore_jib_checkpoint(caps:Array,canvas:float)->void:
+    # An accepted voyage restore starts with the inspection hatch secured.
+    _secure_hold_hatch()
     _restore_caps=caps.duplicate()
     if _restore_caps.is_empty():
         # Earlier files have no tear-time history. Use the SAVED hoist, not
@@ -443,6 +559,9 @@ func restore_jib_checkpoint(caps:Array,canvas:float)->void:
             _restore_caps.append(area if area<STOWED_LIMIT else -1.)
 
 func apply_damage(state) -> void:
+    if _hold_command or _hold_travel>0.:
+        var flooded=state.get("flood")
+        if flooded!=null:_hold_volume=float(flooded)*state.MAX_FLOOD_M3
     var hauled=state.get("mat_progress")
     if hauled!=null:
         _haul_apron(float(hauled))
@@ -949,6 +1068,7 @@ func _draw_loose(j:Jib,t:float,i:int) -> void:
         j.recovered.set_instance_transform(n,tr)
 
 func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:float,storm:float) -> void:
+    _step_hold_hatch(t)
     rudder_blade.rotation.y=clampf(rudder,-1.,1.)*MAX_RUDDER_ANGLE*_rudder_factor
     var full:=.041+.959*smoothstep(.0,.724,trim)
     var tops:=smoothstep(.724,1.,trim)
