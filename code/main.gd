@@ -195,8 +195,17 @@ func action(cmd:String) -> void:
 			if chart.visible:chart.close()
 			else:chart.open(controls.device if ui._face.gamepad else -1)
 			if camera.walking:camera.set_walk_capture(not chart.visible)
-		"save","load":
-			if not paused:voyage.command(self,cmd)
+		"save","load","pause_load":
+			# Only the pause panel's explicit confirmation can replace a paused voyage.
+			# Saving does not reset camera input or advance the scene.
+			if paused:
+				if cmd == "load":return
+				voyage.command(self,"load" if cmd == "pause_load" else "save")
+				if cmd == "pause_load":
+					instruments()
+				return
+			if cmd == "pause_load":return
+			voyage.command(self,cmd)
 		"pilot":
 			if not paused:pilot.toggle(nav)
 		"observe","species":

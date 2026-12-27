@@ -48,7 +48,8 @@ class InstrumentFace extends Control:
 	const CAMERAS := ["Зовнішня", "З носа", "Від штурвала"]
 	const QUALITY := ["Економна", "Збалансована", "Висока"]
 	const STANDARD_ITEMS := ["resume", "weather0", "weather1", "weather2", "light", "camera",
-		"quality", "mute", "fullscreen", "reset", "quit"]
+		"quality", "mute", "fullscreen", "save", "load", "reset", "quit"]
+	const CONFIRM_ITEMS := ["load_cancel", "load_confirm"]
 	# Only selectable, drawn items live in this model. In particular, a sound
 	# boat must not have an invisible repair selection between Reset and Quit.
 	var ITEMS: Array = STANDARD_ITEMS.duplicate()
@@ -58,6 +59,8 @@ class InstrumentFace extends Control:
 
 	var state: Dictionary = {}
 	var menu := false
+	var confirming_load := false
+	var window_focused := true
 	var next_gauge_draw := 0.0
 	var hint_until := INF
 	var gamepad := false
@@ -83,6 +86,16 @@ class InstrumentFace extends Control:
 		hint_until = _seconds() + 11.0
 		queue_redraw()
 
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+			window_focused = false
+			held = -1
+			if confirming_load:
+				choice = 0 # A/Enter on return may only cancel, never replace a voyage.
+				queue_redraw()
+		elif what == NOTIFICATION_APPLICATION_FOCUS_IN:
+			window_focused = true
+
 	func _joy_connection(id: int, connected: bool) -> void:
 		if not connected and pad_device == id:
 			pad_device = -1
@@ -96,6 +109,8 @@ class InstrumentFace extends Control:
 	func _set_gamepad(enabled: bool) -> void:
 		if gamepad == enabled: return
 		gamepad = enabled
+		if enabled and confirming_load:
+			choice = 0 # Do not inherit a pointer selection on the destructive button.
 		stick_latched = false
 		held = -1
 		hint_until = maxf(hint_until, _seconds() + 7.)
@@ -153,6 +168,8 @@ class InstrumentFace extends Control:
 					break
 		if menu != show_menu:
 			menu = show_menu
+			confirming_load = false
+			ITEMS = STANDARD_ITEMS.duplicate()
 			mouse_filter = MOUSE_FILTER_STOP if menu else MOUSE_FILTER_IGNORE
 			mouse_default_cursor_shape = CURSOR_ARROW
 			held = -1
@@ -186,7 +203,7 @@ class InstrumentFace extends Control:
 		return -1
 
 	func _gui_input(e: InputEvent) -> void:
-		if not menu:
+		if not menu or not window_focused:
 			return
 		if e is InputEventMouseMotion:
 			if gamepad: return
@@ -205,11 +222,14 @@ class InstrumentFace extends Control:
 				var hit := held
 				held = -1
 				if hit == target and hit >= 0:
-					request.emit(ITEMS[hit])
+					_activate(ITEMS[hit])
 			accept_event()
 			queue_redraw()
 
 	func _input(e: InputEvent) -> void:
+		if menu and not window_focused:
+			get_viewport().set_input_as_handled()
+			return
 		if PAD.intentional(e):
 			pad_device = e.device
 			_set_gamepad(true)
@@ -236,14 +256,15 @@ class InstrumentFace extends Control:
 				else:
 					_menu_key(KEY_DOWN if stick.y > 0. else KEY_UP, false, true)
 			return
-		if e is InputEventKey and e.pressed:
-			_menu_key(e.keycode, e.echo, false)
+		if e is InputEventKey and e.pressed and not e.meta_pressed:
+			_menu_key(e.physical_keycode if e.physical_keycode else e.keycode, e.echo, false)
 
 	func _repair_available()->bool:
 		var d:Dictionary=state.get("damage",{})
 		return not d.is_empty() and (minf(d.sail,minf(d.rudder,d.hull))<.999 or d.flood>.001)
 
 	func _sync_menu_items()->void:
+		if confirming_load:return
 		var available:=_repair_available()
 		if available==ITEMS.has("repair"):return
 		var selected:String=ITEMS[choice]
@@ -257,7 +278,37 @@ class InstrumentFace extends Control:
 		# never put it on Quit where repeated A/Enter might exit the game.
 		choice=ITEMS.find("reset" if selected=="repair" else selected)
 
+	func _load_dialog(open: bool) -> void:
+		confirming_load = open
+		held = -1
+		zones.clear() # Old mouse-downs/positions cannot click through between pages.
+		ITEMS = CONFIRM_ITEMS.duplicate() if open else STANDARD_ITEMS.duplicate()
+		choice = 0 if open else ITEMS.find("load")
+		_sync_menu_items()
+		mouse_default_cursor_shape = CURSOR_ARROW
+		queue_redraw()
+
+	func _activate(item: String) -> void:
+		match item:
+			"load": _load_dialog(true)
+			"load_cancel": _load_dialog(false)
+			"load_confirm":
+				_load_dialog(false)
+				request.emit("pause_load")
+			_: request.emit(item)
+
 	func _menu_key(key: int, echo: bool, from_pad: bool) -> void:
+		if confirming_load:
+			match key:
+				KEY_ESCAPE: _load_dialog(false)
+				KEY_RIGHT, KEY_DOWN: choice = 1
+				KEY_LEFT, KEY_UP: choice = 0
+				KEY_SPACE, KEY_ENTER, KEY_KP_ENTER:
+					if not echo: _activate(ITEMS[choice])
+				_: pass # In particular F9 cannot confirm itself.
+			get_viewport().set_input_as_handled()
+			queue_redraw()
+			return
 		match key:
 			KEY_ESCAPE:
 				if not from_pad: return # Handled by the scene.
@@ -274,11 +325,15 @@ class InstrumentFace extends Control:
 				else:
 					choice = (choice + 1) % ITEMS.size()
 			KEY_RIGHT, KEY_LEFT:
-				if choice >= 1 and choice <= 3:
+				if ITEMS[choice] in ["save", "load"]:
+					choice = ITEMS.find("load" if key == KEY_RIGHT else "save")
+				elif choice >= 1 and choice <= 3:
 					choice = 1 + posmod(choice - 1 + (1 if key == KEY_RIGHT else -1), 3)
 			KEY_SPACE, KEY_ENTER, KEY_KP_ENTER:
 				if not echo:
-					request.emit(ITEMS[choice])
+					_activate(ITEMS[choice])
+			KEY_F5, KEY_F9:
+				if not echo: _activate("save" if key == KEY_F5 else "load")
 			_:
 				return
 		get_viewport().set_input_as_handled()
@@ -476,32 +531,54 @@ class InstrumentFace extends Control:
 				_stroke(origin + points[i - 1], origin + points[i], GOLD, 1.6)
 
 	func _row(top: float, key: String, icon: String, title: String, value: String) -> void:
-		var area := Rect2(MARGIN, top, INNER, 50)
+		var area := Rect2(MARGIN, top, INNER, 44)
 		zones[key] = area
 		var selected: bool = ITEMS[choice] == key
 		if selected:
 			draw_rect(area, Color(GOLD, 0.15 if held == choice else 0.078))
-			draw_rect(Rect2(MARGIN, top + 7, 2, 36), GOLD)
+			draw_rect(Rect2(MARGIN, top + 5, 2, 34), GOLD)
 		if gamepad:
 			if selected:
-				_key(MARGIN + 12, top + 12, "A", 1., 51, true)
+				_key(MARGIN + 12, top + 9, "A", 1., 51, true)
 			else:
-				draw_circle(Vector2(MARGIN + 37, top + 25), 2.5, EDGE, true, -1, true)
+				draw_circle(Vector2(MARGIN + 37, top + 22), 2.5, EDGE, true, -1, true)
 		else:
-			_key(MARGIN + 12, top + 12, icon, 0.85, 51, selected)
-		_text(MARGIN + 81, top + 31, title, 17, BONE)
+			_key(MARGIN + 12, top + 9, icon, 0.85, 51, selected)
+		_text(MARGIN + 81, top + 28, title, 17, BONE)
 		var x := PANEL_WIDTH - MARGIN - 16.0
 		if not value.is_empty():
-			_text(x - 20, top + 31, value, 16, GOLD if selected else LIGHT, false, 1)
+			_text(x - 20, top + 28, value, 16, GOLD if selected else LIGHT, false, 1)
 			_stroke(Vector2(x - 5, top + 20), Vector2(x, top + 25), LIGHT)
 			_stroke(Vector2(x, top + 25), Vector2(x - 5, top + 30), LIGHT)
-		_stroke(area.end, Vector2(MARGIN, top + 50), EDGE, 1)
+		_stroke(area.end, Vector2(MARGIN, top + 44), EDGE, 1)
+
+	func _checkpoint_button(key: String, label: String, area: Rect2) -> void:
+		zones[key] = area
+		var selected: bool = ITEMS[choice] == key
+		draw_rect(area, Color(GOLD, .18 if selected else .05))
+		draw_rect(area, GOLD if selected else EDGE, false, 1.)
+		_text(area.get_center().x, area.get_center().y + 6, label, 17, GOLD if selected else BONE, selected, .5)
+
+	func _confirmation_panel() -> void:
+		# Keep confirmation away from the Load row: even a rapid double-click
+		# on its top edge must not hit the newly opened destructive action.
+		var top := roundf(size.y * .5) - 139.
+		_caps(MARGIN, top, "ЗБЕРЕЖЕНИЙ ПЕРЕХІД", GOLD)
+		_text(MARGIN, top + 47, "Завантажити перехід?", 31, BONE, true)
+		_text(MARGIN, top + 86, "Незбережені зміни цього плавання буде втрачено.", 17, LIGHT)
+		var w := (INNER - 10.) * .5
+		_checkpoint_button("load_cancel", "Скасувати", Rect2(MARGIN, top + 117, w, 51))
+		_checkpoint_button("load_confirm", "Завантажити", Rect2(MARGIN + w + 10., top + 117, w, 51))
+		_text(MARGIN, top + 198, "← / →   Вибрати     A   Підтвердити     B   Назад" if gamepad else "← / →   Вибрати     Enter   Підтвердити     Esc   Назад", 15, LIGHT)
 
 	func _pause_panel() -> void:
 		draw_rect(Rect2(Vector2.ZERO, size), Color(0.014, 0.037, 0.056, 0.22))
 		draw_texture_rect(side_gradient, Rect2(PANEL_WIDTH, 0, 190, size.y), false)
 		draw_rect(Rect2(0, 0, PANEL_WIDTH, size.y), Color(0.025, 0.083, 0.116, 0.932))
 		draw_rect(Rect2(PANEL_WIDTH - 1, 0, 1, size.y), EDGE)
+		if confirming_load:
+			_confirmation_panel()
+			return
 		var y := roundf((size.y - 830.0) * 0.5)
 		_emblem(Vector2(MARGIN + 2, y + 2))
 		_caps(MARGIN + 66, y + 16, "ШХУНА «АВРОРА»", GOLD)
@@ -512,27 +589,30 @@ class InstrumentFace extends Control:
 		draw_rect(button, Color("ffdb9f") if choice == 0 and held < 0 else Color("eec789"))
 		_text(MARGIN + 24, y + 123, "Продовжити плавання", 18, DARK, true)
 		_text(button.end.x - 21, y + 122, "B  /  Start" if gamepad else "Esc", 15, DARK, false, 1)
-		_caps(MARGIN, y + 191, "СТАН МОРЯ")
+		_caps(MARGIN, y + 174, "СТАН МОРЯ")
 		if not gamepad:
 			var label := "Фронти ввімкнено" if state.get("auto_weather",false) else "Морський туман" if state.get("fog",false) else "4  Фронти    5  Туман"
-			_text(PANEL_WIDTH-MARGIN,y+191,label,15,LIGHT,false,1)
+			_text(PANEL_WIDTH-MARGIN,y+174,label,15,LIGHT,false,1)
 		if gamepad:
-			_key(MARGIN + INNER - 113, y + 173, "A", 1., 26, true)
-			_text(MARGIN + INNER, y + 191, "Вибрати", 15, BONE, false, 1)
+			_key(MARGIN + INNER - 113, y + 156, "A", 1., 26, true)
+			_text(MARGIN + INNER, y + 174, "Вибрати", 15, BONE, false, 1)
 		for i in 3:
 			var w := (INNER - 12) / 3.0
-			var zone := Rect2(MARGIN + i * (w + 6), y + 208, w, 47)
+			var zone := Rect2(MARGIN + i * (w + 6), y + 188, w, 47)
 			zones[ITEMS[i + 1]] = zone
 			var chosen: bool = state.weather == i and not state.get("auto_weather",false) and not state.get("fog",false)
 			if chosen or choice == i + 1:
 				draw_rect(zone, Color(GOLD, 0.16 if chosen else 0.06))
 			draw_rect(zone, GOLD if choice == i + 1 else (Color(GOLD, 0.62) if chosen else EDGE), false, 1, true)
 			_text(zone.get_center().x, zone.position.y + 29, OCEAN[i], 15, GOLD if chosen else BONE, chosen, 0.5)
-		_row(y + 283, "light", "T", "Час доби", ("Авто    "+state.clock) if state.get("dynamic",false) else LIGHTING[state.light])
-		_row(y + 333, "camera", "C", "Камера", CAMERAS[state.camera])
-		_row(y + 383, "quality", "Q", "Графіка", QUALITY[state.quality])
-		_row(y + 433, "mute", "M", "Звук", "Вимкнено" if state.muted else "Увімкнено")
-		_row(y + 483, "fullscreen", "F11", "Повний екран", "Увімкнено" if DisplayServer.window_get_mode() >= DisplayServer.WINDOW_MODE_FULLSCREEN else "Вимкнено")
+		_row(y + 247, "light", "T", "Час доби", ("Авто    "+state.clock) if state.get("dynamic",false) else LIGHTING[state.light])
+		_row(y + 291, "camera", "C", "Камера", CAMERAS[state.camera])
+		_row(y + 335, "quality", "Q", "Графіка", QUALITY[state.quality])
+		_row(y + 379, "mute", "M", "Звук", "Вимкнено" if state.muted else "Увімкнено")
+		_row(y + 423, "fullscreen", "F11", "Повний екран", "Увімкнено" if DisplayServer.window_get_mode() >= DisplayServer.WINDOW_MODE_FULLSCREEN else "Вимкнено")
+		var half := (INNER - 10.) * .5
+		_checkpoint_button("save", "Зберегти" if gamepad else "F5   Зберегти", Rect2(MARGIN, y + 477, half, 46))
+		_checkpoint_button("load", "Завантажити" if gamepad else "F9   Завантажити", Rect2(MARGIN + half + 10., y + 477, half, 46))
 		_row(y + 533, "reset", "R", "Повернути початковий ракурс", "")
 		if ITEMS.has("repair"):
 			var repair_area:=Rect2(MARGIN,y+586,INNER,29)
@@ -555,7 +635,6 @@ class InstrumentFace extends Control:
 
 	func _keyboard_help(y: float) -> void:
 		_caps(MARGIN, y + 629, "КЕРУВАННЯ")
-		_text(MARGIN + INNER, y + 629, "F5   Зберегти     F9   Завантажити", 15, LIGHT, false, 1.)
 		_text(MARGIN, y + 666, "A / D", 16, GOLD, true)
 		_text(MARGIN + 62, y + 666, "Кермо", 16)
 		_text(MARGIN + 155, y + 666, "W / S", 16, GOLD, true)
