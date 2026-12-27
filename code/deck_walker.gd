@@ -27,9 +27,12 @@ var input:=Vector2.ZERO
 # Optional swept fitting with sailor clearance, in ship-local XZ. Empty on
 # older models. Keep the immutable hull bake unchanged for both variants.
 var station_obstacle:=Rect2()
+# Ship-local coaming and swept lid envelope, including boot clearance. The
+# walker cannot enter the hold even when the lid is shut or still moving.
+var hatch_obstacle:=Rect2()
 
 func can_stand(p:Vector2)->bool:
-	return is_clear(p) and not station_obstacle.has_point(p)
+	return is_clear(p) and not station_obstacle.has_point(p) and not hatch_obstacle.has_point(p)
 
 static func floor_height(p:Vector2)->float:
 	# tools/hull/loft.mjs: sheer, crown and .008m finished deck planking.
