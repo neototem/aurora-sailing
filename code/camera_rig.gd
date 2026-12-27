@@ -17,6 +17,10 @@ var mat_station=preload("res://code/damagecontrol_mat_station.gd").new()
 var sailor=preload("res://code/embodiment_sailor.gd").new()
 var walking:=false
 var free_look:=false
+# Only a focus-lost deck can be reclaimed by a pad. Never let a held stick
+# (or normal menu/chart input) start a walk as the window returns.
+var _pad_refocus:=false
+var _refocus_centered:=false
 var helm_eye:=HELM_EYE
 var helm_deck_stance:=false
 var eye_bias:=0.
@@ -129,6 +133,7 @@ func _ready() -> void:
 	current = true
 
 func set_walk_capture(enable:bool)->void:
+	_pad_refocus=false
 	free_look=enable and walking
 	if DisplayServer.get_name()!="headless":
 		if free_look: Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
@@ -141,7 +146,36 @@ func set_walk_capture(enable:bool)->void:
 		_let_go_pump()
 
 func _notification(what:int)->void:
-	if what==NOTIFICATION_APPLICATION_FOCUS_OUT and walking: set_walk_capture(false)
+	if what==NOTIFICATION_APPLICATION_FOCUS_OUT and walking:
+		var lost_deck:=free_look or _pad_refocus
+		set_walk_capture(false)
+		_pad_refocus=lost_deck
+		_refocus_centered=false
+	elif what==NOTIFICATION_APPLICATION_FOCUS_IN and _pad_refocus:
+		var controls=get_parent().get("controls")
+		_refocus_centered=controls!=null and (controls.device<0 or _sticks_centered(controls.device))
+
+func _sticks_centered(device:int)->bool:
+	for axis in [JOY_AXIS_LEFT_X,JOY_AXIS_LEFT_Y,JOY_AXIS_RIGHT_X,JOY_AXIS_RIGHT_Y]:
+		if absf(Input.get_joy_axis(device,axis))>.20:return false
+	return true
+
+func _input(e:InputEvent)->void:
+	if not _pad_refocus or not walking or free_look:return
+	var stick:bool=e is InputEventJoypadMotion and e.axis in [JOY_AXIS_LEFT_X,JOY_AXIS_LEFT_Y,JOY_AXIS_RIGHT_X,JOY_AXIS_RIGHT_Y]
+	var confirm:bool=e is InputEventJoypadButton and e.button_index==JOY_BUTTON_A and e.pressed
+	if not stick and not confirm:return
+	var host=get_parent()
+	if not host.controls.focused or host.paused or host.chart.visible:return
+	if not _refocus_centered:
+		_refocus_centered=_sticks_centered(e.device)
+		if confirm:get_viewport().set_input_as_handled()
+		return
+	if stick and absf(e.axis_value)<.45:return
+	set_walk_capture(true)
+	# This A (including B+A) only re-enters the deck. Do not also take the
+	# wheel, open a hatch, work a line or toggle comfort horizon on that press.
+	get_viewport().set_input_as_handled()
 
 func helm_reach()->bool:
 	var p:Vector2=walker.feet
