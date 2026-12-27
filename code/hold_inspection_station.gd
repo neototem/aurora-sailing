@@ -5,6 +5,7 @@ const STANCE_RADIUS := .34
 const LOOK_DOT := .92
 const LATCH_REACH := .68
 const LEAN_METRES := .25
+var _has_flow_readout:=false
 var ship:Node3D
 var usable:=false
 var stance:=Vector3.ZERO
@@ -16,6 +17,7 @@ func bind_gear(vessel:Node3D,walker)->void:
 	if ship==vessel:return
 	hide_hint()
 	ship=vessel;usable=false;lean=0.
+	_has_flow_readout=ship.has_method(&"hold_hatch_taking_water")
 	walker.hatch_obstacle=Rect2()
 	for method in [&"hold_inspect_point",&"hold_inspect_prompt_point",&"hold_inspect_obstacle",&"is_hold_hatch_open",&"set_hold_hatch_open"]:
 		if not ship.has_method(method):return
@@ -81,6 +83,10 @@ func refresh(c)->void:
 		hint.font_size=30;hint.outline_size=5;hint.pixel_size=.00068
 		c.add_child(hint)
 	var text:="E / B+A · Закрити люк" if bool(ship.call("is_hold_hatch_open")) else "E / B+A · Відкрити люк"
+	# Only at the actual fastening, while the solver reports admitted water.
+	# No HUD alert on every wave elsewhere on deck; no retained warning.
+	if _has_flow_readout and ship.call("hold_hatch_taking_water"):
+		text+="\nВода переливається через край!"
 	if hint.text!=text:hint.text=text
 	# Above the starboard sill, not over the view into the hold.
 	hint.global_position=ship.to_global(catch_point+Vector3(.0,.14,.18))

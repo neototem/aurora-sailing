@@ -12,6 +12,7 @@ const DISPLACEMENT_M3 := 116.68
 # Relative transfer correction only. Authored dry yM-yG; no claim to a
 # certified stability book or the true absolute period of the schooner.
 const DRY_REFERENCE_GM_M := 1.03257
+const HATCH = preload("res://code/hatch_downflood.gd")
 const HOLD_ROLL = preload("res://code/hold_liquid_roll.gd")
 const WATERPLANE_M2 := 84.96
 # Effective bow-seam and hold geometry in metres; gameplay assumptions,
@@ -47,6 +48,13 @@ var hull := 1.0
 var flood := 0.0
 # Signed, last positive step: intake is positive, discharge is negative.
 var last_breach_flow_m3s := 0.0
+var hatch_target := false
+var hatch_travel := 0. # linear phase, visual and projected opening use the same smoothstep
+var _hatch_sampler
+var _hatch_rate := 0.
+var _last_hatch_flow := 0.
+var last_hatch_flow_m3s:float:
+	get:return _last_hatch_flow
 # Set only by an operator at the pump station. Phase is cycles in [0,1):
 # plunger high at 0, low at .5, lifting/discharging from .5 to 1.
 var pump_active := false:
@@ -96,7 +104,22 @@ func mass_factor() -> float:
 func draft_offset() -> float:
 	return -MAX_FLOOD_M3*flood/WATERPLANE_M2
 
+func set_hatch_target(open:bool) -> void:
+	hatch_target=open
+
+func secure_hatch() -> void:
+	hatch_target=false;hatch_travel=0.;_hatch_rate=0.;_last_hatch_flow=0.
+
+func sample_hatch(nav,water,ship,dt:float) -> void:
+	_hatch_rate=0.
+	if dt<=0. or (not hatch_target and hatch_travel<=0.):return
+	hatch_travel=move_toward(hatch_travel,1. if hatch_target else 0.,dt/HATCH.TRAVEL_S)
+	if hatch_travel<=0.:return
+	if _hatch_sampler==null:_hatch_sampler=HATCH.new()
+	_hatch_rate=_hatch_sampler.flow(nav,water,ship,hatch_travel,flood*MAX_FLOOD_M3)
+
 func reset() -> void:
+	secure_hatch()
 	sail=1.;rudder=1.;hull=1.;flood=0.;last_breach_flow_m3s=0.
 	pump_active=false;pump_phase=0.;last_pump_flow_m3s=0.
 	mat_working=false;mat_progress=0.;_mat_conditions_ok=false;_mat_recovery_s=0.
@@ -256,5 +279,12 @@ func step(nav,dt:float) -> void:
 			_release=0.
 	_handle_mat(speed,dt)
 	_exchange_hold(dt)
+	_last_hatch_flow=0.
+	if _hatch_rate>0.:
+		var volume:=flood*MAX_FLOOD_M3
+		var entered:=minf(_hatch_rate*dt,maxf(0.,MAX_FLOOD_M3-volume))
+		if entered>0.:flood=(volume+entered)/MAX_FLOOD_M3
+		_last_hatch_flow=entered/dt
+	_hatch_rate=0. # a crest sample cannot be re-used on a later tick
 	_pump_bilge(dt)
 	_rig_pa=0.;_wet_entry=0.;_immersion=0.;_entry_valid=false

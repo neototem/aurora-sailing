@@ -7,7 +7,7 @@ func check(ok:bool,msg:String)->void:
 func _initialize():call_deferred("run")
 func run():
 	var g=load("res://main.tscn").instantiate();root.add_child(g);g.set_process(false)
-	var s=g.ship;var model=g.damage_model;var t:float=g.nav.time
+	var s=g.ship;var model=g.damage_model
 	var ocean:ShaderMaterial=g.water.mat
 	var has_mask:bool=false
 	for u in ocean.shader.get_shader_uniform_list():
@@ -18,7 +18,7 @@ func run():
 	s.set_hold_hatch_open(true)
 	g.draw_world(0.);check(s.is_hold_hatch_open(),"zero dt cancelled work")
 	model.flood=0.
-	for i in 48:g.nav.time+=1./60.;g.draw_world(1./60.)
+	for i in 48:g.drive(g.FIXED,0.,0.)
 	check(s._hold_water==null and s.hold_lining.visible,"open/dry allocated flood")
 	if has_mask:check(ocean.get_shader_parameter("hold_inspect_ocean_mask")==true,"no actual ocean mask")
 	for vol:float in [.01,.45,18.55,38.,76.]:
@@ -44,10 +44,13 @@ func run():
 	s.restore_jib_checkpoint([],1.)
 	check(not s._hold_mask_on and not s.hold_lining.visible,"bad restore")
 	if has_mask:check(ocean.get_shader_parameter("hold_inspect_ocean_mask")==false,"mask leaked after restore")
-	s.set_hold_hatch_open(true);g.nav.time+=.12;g.draw_world(.12)
+	s.set_hold_hatch_open(true);g.drive(.12,0.,0.)
+	if has_mask:check(s._hold_mask_on,"detach coverage requires actually open mask")
 	g.remove_child(s)
 	if has_mask:check(ocean.get_shader_parameter("hold_inspect_ocean_mask")==false,"mask survived removal")
-	g.add_child(s);g.nav.time+=.12;g.draw_world(.12)
+	g.add_child(s);g.draw_world(0.)
+	check(not s.is_hold_hatch_open() and not s.hold_lining.visible,"reattached unsecured")
+	s.set_hold_hatch_open(true);g.drive(.12,0.,0.)
 	if has_mask:check(ocean.get_shader_parameter("hold_inspect_ocean_mask")==true,"mask not reacquired on re-entry")
 	s._secure_hold_hatch()
 	print("HOLD MODEL + WATER scene checks=",n," failures=",errors," mask=",has_mask," volume samples 0.01..76 m3; simulated second rebuilds=",jumped-before)
