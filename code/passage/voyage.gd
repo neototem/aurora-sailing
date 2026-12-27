@@ -35,8 +35,14 @@ const FIELDS:={
 }
 const RECORD:={"id":0,"name":"","time":"","bearing":0,"range":0,"x":0.,"z":0.}
 
-var file:="passage.aur"
+# New builds must never rotate the same generations as the old executable.
+# Keep the payload at version 1; isolate the slot rather than losing tear history.
+const LEGACY_FILE:="passage.aur"
+const EXTENDED_FILE:="passage-extended.aur"
+
+var file:=EXTENDED_FILE
 var _notice:Label
+var _save_problem:=""
 
 func _init(testing:bool)->void:
 	if testing:file="qa-passage-%d.aur"%OS.get_process_id()
@@ -125,7 +131,28 @@ func _read(name:String,shape:Dictionary)->Dictionary:
 	if candidate is Dictionary and _valid(candidate,shape):return candidate
 	return {}
 
+# A recognizable future-version prefix or checksum-valid unsupported shape
+# is not safe to discard just because this executable cannot decode it.
+# Bound reads exactly as in _read; a recognised oversized file is also protected.
+func _intact_unreadable(name:String)->bool:
+	var stream:=FileAccess.open("user://"+name,FileAccess.READ)
+	if stream==null:return FileAccess.file_exists("user://"+name)
+	var length:=stream.get_length()
+	if length<8 or stream.get_32()!=MAGIC:return false
+	# Magic + version are the only shared prefix we may interpret for a
+	# future format. It may use a shorter or wholly different envelope.
+	if stream.get_32()!=VERSION:return true
+	if length<=HEADER:return false
+	if length>LIMIT:return true
+	var expected:=stream.get_buffer(32)
+	var bytes:=stream.get_buffer(length-HEADER)
+	return not bytes.is_empty() and _digest(bytes)==expected
+
+func _slot_exists(name:String)->bool:
+	return FileAccess.file_exists("user://"+name) or FileAccess.file_exists("user://"+name+".bak")
+
 func save(g)->bool:
+	_save_problem=""
 	var data:=_capture(g)
 	var shape:=data.duplicate()
 	data.records=g.wildlife.seen
@@ -135,6 +162,11 @@ func save(g)->bool:
 	if bytes.is_empty() or bytes.size()+HEADER>LIMIT:return false
 	var pending:=file+".tmp"
 	var backup:=file+".bak"
+	var primary_valid:=not _read(file,shape).is_empty()
+	if (not primary_valid and _intact_unreadable(file)) or \
+			(_read(backup,shape).is_empty() and _intact_unreadable(backup)):
+		_save_problem="Несумісне збереження не перезаписано"
+		return false
 	var stream:=FileAccess.open("user://"+pending,FileAccess.WRITE)
 	if stream==null:return false
 	stream.store_32(MAGIC)
@@ -147,10 +179,16 @@ func save(g)->bool:
 	if not written or _read(pending,shape).is_empty():return false
 	var dir:=DirAccess.open("user://")
 	if dir==null:return false
+	# Recheck immediately before rotation; the preflight may have gone stale.
+	primary_valid=not _read(file,shape).is_empty()
+	if (not primary_valid and _intact_unreadable(file)) or \
+			(_read(backup,shape).is_empty() and _intact_unreadable(backup)):
+		_save_problem="Несумісне збереження не перезаписано"
+		return false
 	# If the last write was interrupted, preserve an intact backup instead
 	# of rotating a truncated primary over the only recoverable progress.
 	if dir.file_exists(file):
-		if _read(file,shape).is_empty():
+		if not primary_valid:
 			if dir.remove(file)!=OK:return false
 		else:
 			if dir.file_exists(backup) and dir.remove(backup)!=OK:return false
@@ -207,19 +245,29 @@ func _apply(g,data:Dictionary)->void:
 
 func restore(g)->String:
 	var shape:=_capture(g)
-	var data:=_read(file,shape)
+	# Read-only fallback for the initial upgrade. Existing (even corrupt)
+	# extended generations always take precedence over legacy ones. A leftover
+	# .tmp is uncommitted, and neither it nor legacy generations are promoted here.
+	var legacy:=file==EXTENDED_FILE and not _slot_exists(file) and _slot_exists(LEGACY_FILE)
+	var source:=LEGACY_FILE if legacy else file
+	var data:=_read(source,shape)
 	var backup:=data.is_empty()
-	if backup:data=_read(file+".bak",shape)
+	if backup:data=_read(source+".bak",shape)
 	if data.is_empty():
-		if FileAccess.file_exists("user://"+file) or FileAccess.file_exists("user://"+file+".bak"):
+		if _slot_exists(source):
 			return "Не вдалося прочитати збереження"
 		return "Ще немає збережень   ·   F5 зберегти"
 	_apply(g,data)
+	if legacy:
+		return ("Відновлено стару резервну копію" if backup else "Відновлено старий перехід")+ \
+			"   ·   F5 у нову комірку"
 	return "Відновлено резервну копію" if backup else "Перехід відновлено"
 
 func command(g,cmd:String)->void:
 	var msg:String
-	if cmd=="save":msg="Перехід збережено" if save(g) else "Не вдалося зберегти перехід"
+	if cmd=="save":
+		if save(g):msg="Перехід збережено"
+		else:msg=_save_problem if not _save_problem.is_empty() else "Не вдалося зберегти перехід"
 	else:msg=restore(g)
 	# A dedicated notice also reaches the chart and observation cameras,
 	# where the normal helm status line is not visible.
