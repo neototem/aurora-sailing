@@ -12,6 +12,11 @@ var _hold_last_refresh := -1.
 var hold_lid:MeshInstance3D
 var hold_lining:MeshInstance3D
 var _hold_water:MeshInstance3D
+# Live scene: damage owns the command and the phase on the fixed ship clock.
+# The unbound path is for fitting studies / earlier source ships without the
+# optional ingress solver. It cannot change gameplay water or hull condition.
+var _hold_source:RefCounted
+var _hold_physical := false
 var _hold_command := false
 var _hold_travel := 0.
 var _hold_clock := -1.
@@ -368,13 +373,26 @@ func _build_hold_hatch() -> void:
     hold_lining.visible=false
 
 func is_hold_hatch_open() -> bool:
-    return _hold_command
+    # Prompt and interaction use intent immediately, not a delayed pose.
+    return bool(_hold_source.hatch_target) if _hold_physical else _hold_command
 
 func set_hold_hatch_open(open:bool) -> void:
-    _hold_command=open
+    if _hold_physical:
+        _hold_source.set_hatch_target(open)
+    else:
+        _hold_command=open
+
+func hold_hatch_taking_water() -> bool:
+    # The observer cannot produce ingress. Paint only admitted water in the
+    # latest real physics step, not an open lid, rain or accumulated bilge.
+    return _hold_physical and float(_hold_source.last_hatch_flow_m3s)>0.
 
 func _secure_hold_hatch() -> void:
+    if _hold_physical:_hold_source.secure_hatch()
     _hold_command=false
+    _hide_seated_hatch()
+
+func _hide_seated_hatch() -> void:
     _hold_next_refresh=-1.
     _hold_last_refresh=-1.
     _hold_travel=0.
@@ -387,19 +405,26 @@ func _secure_hold_hatch() -> void:
 
 func _exit_tree() -> void:
     # A scene may retain its water material after the inspected ship leaves.
-    if is_instance_valid(_hold_ocean) and _hold_mask_on:
-        _hold_ocean.set_shader_parameter("hold_inspect_ocean_mask",false)
-    _hold_mask_on=false
+    # On teardown child nodes may already have left the tree; no host lookup,
+    # camera interaction or damage reset is necessary. Re-entry starts seated.
+    _secure_hold_hatch()
+    _hold_source=null
+    _hold_physical=false
+    _hold_clock=-1.
     _hold_mask_checked=false
     _hold_ocean=null
 
 func _step_hold_hatch(t:float) -> void:
-    var dt:=clampf(t-_hold_clock,0.,.12) if _hold_clock>=0. else 0.
-    _hold_clock=t
-    if not _hold_command and _hold_travel<=0.:return
-    _hold_travel=move_toward(_hold_travel,1. if _hold_command else 0.,dt/.77)
+    var was_ajar:=_hold_travel>0.
+    if _hold_physical:
+        _hold_command=bool(_hold_source.hatch_target)
+        _hold_travel=float(_hold_source.hatch_travel)
+    else:
+        var dt:=clampf(t-_hold_clock,0.,.12) if _hold_clock>=0. else 0.
+        _hold_clock=t
+        _hold_travel=move_toward(_hold_travel,1. if _hold_command else 0.,dt/.77)
     if _hold_travel<=0.:
-        if not _hold_command:_secure_hold_hatch()
+        if was_ajar:_hide_seated_hatch()
         return
     # Rotation is about the real fore-and-aft axis through both fixed pins.
     hold_lid.rotation.z=smoothstep(0.,1.,_hold_travel)*PI*.5
@@ -559,7 +584,11 @@ func restore_jib_checkpoint(caps:Array,canvas:float)->void:
             _restore_caps.append(area if area<STOWED_LIMIT else -1.)
 
 func apply_damage(state) -> void:
-    if _hold_command or _hold_travel>0.:
+    if state!=_hold_source:
+        _hold_source=state
+        _hold_physical=(state.has_method(&"set_hatch_target") and state.has_method(&"secure_hatch")
+            and &"hatch_target" in state and &"hatch_travel" in state and &"last_hatch_flow_m3s" in state)
+    if is_hold_hatch_open() or _hold_travel>0.:
         var flooded=state.get("flood")
         if flooded!=null:_hold_volume=float(flooded)*state.MAX_FLOOD_M3
     var hauled=state.get("mat_progress")
