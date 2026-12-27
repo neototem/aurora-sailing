@@ -93,9 +93,10 @@ func _ready():
  mirror.name="PlanarReflection"
  mirror.world_3d=get_viewport().world_3d
  mirror.transparent_bg=true
- mirror.render_target_update_mode=SubViewport.UPDATE_ALWAYS
+ mirror.render_target_update_mode=SubViewport.UPDATE_ALWAYS if quality_level>0 else SubViewport.UPDATE_DISABLED
  mirror.render_target_clear_mode=SubViewport.CLEAR_MODE_ALWAYS
- mirror.size=Vector2i(960,540)
+ # A disabled reflection still supplies a valid texture to the water shader.
+ mirror.size=Vector2i(960,540) if quality_level>0 else Vector2i(2,2)
  add_child(mirror)
  flip.cull_mask=1
  flip.near=.33
@@ -105,7 +106,7 @@ func _ready():
  mat.set_shader_parameter("mirror",mirror.get_texture())
  track.resize(24)
  track_uniform.resize(24)
- quality(2)
+ quality(quality_level)
 
 # A fixed number of nodes, distributed over a moving local tangent plane.
 # The original inner lattice (including the flora inverse lookup) is exact;
