@@ -303,7 +303,11 @@ func _equilibrium_roll(load_angle:float) -> float:
 	var theta := load_angle / (1. + .5 * absf(load_angle))
 	for i in 5:
 		var theta2 := theta * theta
-		theta -= (theta * (1. + ROLL_RIGHTING_CUBIC * theta2) - load_angle) / (1. + 3. * ROLL_RIGHTING_CUBIC * theta2)
+		if damage.flood>0.:
+			var loss:Vector2=damage.hold_roll_loss(theta)
+			theta -= (theta*(1.+ROLL_RIGHTING_CUBIC*theta2)-loss.x-load_angle)/(1.+3.*ROLL_RIGHTING_CUBIC*theta2-loss.y)
+		else:
+			theta -= (theta * (1. + ROLL_RIGHTING_CUBIC * theta2) - load_angle) / (1. + 3. * ROLL_RIGHTING_CUBIC * theta2)
 	return theta
 
 func buoyancy(dt:float, water:Callable) -> void:
@@ -358,6 +362,12 @@ func buoyancy(dt:float, water:Callable) -> void:
 	var theta2 := theta * theta
 	var restoring := theta * (1. + ROLL_RIGHTING_CUBIC * theta2)
 	var stiffness := 1. + 3. * ROLL_RIGHTING_CUBIC * theta2
+	# Extra gravitational moment of a partially filled hold. This is a
+	# relative mobile-versus-frozen load correction; leave stock dry dynamics intact.
+	if damage.flood>0.:
+		var loss:Vector2=damage.hold_roll_loss(theta)
+		restoring-=loss.x
+		stiffness-=loss.y
 	var drag := 2. * DAMPING.z * BASIS_FREQ.z + ROLL_QUADRATIC_DRAG * absf(roll_rate)
 	var old_heave_rate := motion.x
 	var entrained := ENTRAINMENT*water_velocity

@@ -9,6 +9,10 @@ const RUDDER_ALLOW_PA := 12500.0
 const ENTRY_ALLOW_MPS := 5.80
 const MAX_FLOOD_M3 := 76.0
 const DISPLACEMENT_M3 := 116.68
+# Relative transfer correction only. Authored dry yM-yG; no claim to a
+# certified stability book or the true absolute period of the schooner.
+const DRY_REFERENCE_GM_M := 1.03257
+const HOLD_ROLL = preload("res://code/hold_liquid_roll.gd")
 const WATERPLANE_M2 := 84.96
 # Effective bow-seam and hold geometry in metres; gameplay assumptions,
 # not measured construction scantlings. Both heads use the same opening.
@@ -82,6 +86,9 @@ func steering_factor() -> float:
 	if rudder >= .90: return 1.
 	if rudder <= BREAK_LIMIT: return 0.
 	return rudder/.90
+
+func hold_roll_loss(heel:float) -> Vector2:
+	return HOLD_ROLL.sample(flood*MAX_FLOOD_M3,heel)/(DISPLACEMENT_M3*DRY_REFERENCE_GM_M)
 
 func mass_factor() -> float:
 	return 1./(1.+MAX_FLOOD_M3*flood/DISPLACEMENT_M3)
