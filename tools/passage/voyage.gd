@@ -39,11 +39,16 @@ func _check_fields()->void:
 	# silently discard their new state across a save.
 	var src:Dictionary=g.voyage._sources(g)
 	var transient:=["damage","climate","pump_active","mat_working","last_pump_flow_m3s"]
+	# Accepted voyage restore deliberately seats the inspection lid. Its
+	# command/travel, geometry cache and one-tick intake meters are NOT a
+	# second saved water store. Retained volume must still round-trip exactly.
+	var hatch_transient:=["_hatch_sampler","_hatch_rate","_last_hatch_flow","hatch_target","hatch_travel","last_hatch_flow_m3s"]
 	for group in ["nav","weather","damage","pilot","log"]:
 		var missing:=PackedStringArray()
 		var keys:PackedStringArray=g.voyage.FIELDS[group].split(" ")
 		for info in src[group].get_property_list():
 			if not (int(info.usage)&PROPERTY_USAGE_SCRIPT_VARIABLE):continue
+			if group=="damage" and info.name in hatch_transient:continue
 			if info.name not in keys and info.name not in transient:missing.append(info.name)
 		check(missing.is_empty(),"untracked "+group+" fields "+str(missing))
 
@@ -165,7 +170,11 @@ func _run()->void:
 	g.logbook.track_x.clear()
 	g.logbook.track_z.clear()
 	g.wake.inject(Vector2.ZERO,3.,2.)
+	g.ship.set_hold_hatch_open(true)
+	g.drive(g.FIXED,0.,0.)
+	check(g.ship.is_hold_hatch_open(),"outgoing voyage has a worked hatch")
 	press(KEY_F9)
+	check(not g.ship.is_hold_hatch_open() and not n.damage.hatch_target and n.damage.hatch_travel==0. and n.damage.last_hatch_flow_m3s==0.,"accepted F9 must secure hatch and discard its last flow")
 	var restored:Dictionary=g.voyage._capture(g)
 	for id in at_save:
 		check(at_save[id]==restored[id],"restored "+id)

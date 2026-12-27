@@ -322,7 +322,9 @@ func drive(dt:float,turn:float,hoist:float,ease:float = 0.) -> void:
 			recenter()
 		water.advance(nav.time,nav.sea)
 		nav.buoyancy(FIXED,water.surface)
-		if damage_model!=null: damage_model.step(nav,FIXED)
+		if damage_model!=null:
+			damage_model.sample_hatch(nav,water,ship,FIXED)
+			damage_model.step(nav,FIXED)
 		logbook.sample(nav)
 		step_timer-=FIXED
 	draw_world(dt)
