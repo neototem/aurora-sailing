@@ -1,86 +1,68 @@
-# Aurora · Відкрите море
+# Aurora · Open Sea
 
-Нативна гра для Windows x64 на Godot 4.7.2, Forward+ та Vulkan. Одна двощоглова гафельна шхуна, відкрите море без островів і вільне плавання. Корабель одразу йде під вітрилами.
+> **Experimental project** — built with minimal prompts.
 
-## Запуск
+A native Windows x64 sailing prototype built on **Godot 4.7.2** (`Forward+`, **Vulkan**). A single two-masted gaff schooner, open ocean with no islands, and free sailing — already under sail from the start.
 
-Розпакуйте ZIP повністю в окрему теку. Відкрийте **Aurora.exe**. Файл **Aurora.pck** має лежати поруч. Браузер, інтернет і встановлений редактор Godot для гри не потрібні. Використовуйте відеокарту з підтримкою Vulkan та актуальний драйвер. Перший запуск може тривати довше через підготовку шейдерів.
+## Quick Start
 
-## Перший вихід у море
+1. Extract the ZIP completely into a separate folder.
+2. Run **`Aurora.exe`** (keep **`Aurora.pck`** in the same directory).
+3. No browser, internet connection, or Godot editor is required.
 
-Ранок, шхуна вже на ходу. Поспостерігайте за водою біля носа. Коли підійдуть афаліни, натисніть **F** для огляду зблизька. **G** перемикає тварин поблизу, **F** повертає на шхуну. Можна обертати камеру, змінювати відстань і керувати судном. **H** прибирає прилади для чистого кадру.
+**Requirements:** Vulkan-capable GPU with an up-to-date driver. Expect a longer first launch while shaders compile.
 
-Натисніть **Tab**, щоб відкрити морську карту. Клацніть лівою кнопкою по воді, натисніть **P** і закрийте карту. Автокермо поведе шхуну до позначки, за зустрічного вітру піде галсами. На карті видно пройдений шлях, прогноз, течію та місця зустрічей із тваринами. Поки ви її читаєте, судно продовжує рух. Для зупинки часу закрийте карту й натисніть **Esc**.
+## First Sail
 
-## Керування
+- **Wildlife:** Watch the water near the bow. When bottlenose dolphins appear, press **`F`** for a close-up view, **`G`** to cycle nearby animals, and **`F`** to return. Press **`H`** to hide the HUD.
+- **Autopilot:** Press **`Tab`** to open the chart, left-click on the water, press **`P`**, and close the chart. The schooner will tack against headwinds toward the waypoint. The chart shows your track, forecast, currents, and wildlife zones while the ship keeps moving.
+- **Pause:** Close the chart and press **`Esc`** to stop time.
 
-| Клавіші | Дія |
+## Controls
+
+### Keyboard & Mouse
+
+| Input | Action |
 | --- | --- |
-| A / D або ← / → | Повернути ліворуч або праворуч |
-| W / S або ↑ / ↓ | Підняти або прибрати вітрила |
-| V, J / K | Автоматичні чи ручні шкоти, регулювання натягу |
-| P | Тримати курс або йти до позначки. A або D повертають ручне керування |
-| E | Перейти на палубу, працювати біля штурвала, помпи й аварійного пластиру |
-| WASD, миша | Ходити палубою й дивитися навколо |
-| F, G | Спостерігати за тваринами, перейти до наступної |
-| Tab | Відкрити або закрити карту |
-| Ліва та права кнопки на карті | Поставити позначку або прибрати її |
-| Перетягування, колесо, пробіл, L | Пересунути карту, змінити масштаб, повернутися до судна, змінити шар |
-| Миша з натиснутою кнопкою | Роздивитися навколо |
-| Колесо миші | Змінити наближення |
-| C | Зовнішня камера, ніс, штурвал |
-| R | Повернути початковий ракурс |
-| 1 / 2 / 3 | Легкий вітер, свіжий вітер, шторм |
-| 4 / 5 | Автоматична зміна погоди або туман |
-| T / Y | Вибрати світанок, день, захід чи ніч або повернути рух сонця |
-| Q | Змінити профіль графіки |
-| H / M | Сховати прилади або вимкнути звук |
-| F5 / F9 | Зберегти перехід або повернутися до збереження з моря чи карти |
-| F11 / Esc | Повний екран або меню паузи |
+| `A` / `D` or `←` / `→` | Turn port or starboard |
+| `W` / `S` or `↑` / `↓` | Hoist or furl sails |
+| `V`, `J` / `K` | Auto or manual sheets; adjust tension |
+| `P` | Hold heading or sail to waypoint (`A`/`D` restores manual control) |
+| `E` | Go to deck; operate helm, pump, and emergency patch |
+| `WASD` + Mouse | Walk the deck and look around |
+| `F`, `G` | Observe wildlife; cycle to next animal |
+| `Tab` | Open or close chart |
+| Left / Right click (chart) | Place or remove waypoint |
+| Drag, Wheel, `Space`, `L` | Pan chart, zoom, center on ship, switch layer |
+| Drag mouse | Look around |
+| Mouse wheel | Zoom |
+| `C` | Cycle camera (exterior, waves/bow, helm) |
+| `R` | Reset initial camera angle |
+| `1` / `2` / `3` | Light breeze, fresh breeze, storm |
+| `4` / `5` | Automatic weather or fog |
+| `T` / `Y` | Dawn, day, dusk, night, or resume sun motion |
+| `Q` | Cycle graphics profile |
+| `H` / `M` | Hide HUD or mute audio |
+| `F5` / `F9` | Save voyage (keeps one backup) or load save from sea/chart |
+| `F11` / `Esc` | Fullscreen or pause menu |
 
-Проти вітру швидкість падає. Для розгону поверніть так, щоб вітер дув у борт, і підніміть вітрила. У шторм зменште площу вітрил, щоб знизити крен. Щоб роздивитися хвилі зблизька, натисніть C один раз. Повторне натискання перенесе вас до штурвала.
+### Sailing & Damage Notes
 
-**F5** записує поточний перехід в одну локальну комірку й залишає попередню копію для відновлення. **F9** завантажує збережений стан, замінюючи поточний. Зберігаються курс, маршрут, журнал, пошкодження, погода й фаза хвиль. Ви повернетеся за корму. Робота на палубі переривається, окремі зустрічі з тваринами та бризки починаються заново.
+- Headwinds reduce speed; beam reaches with raised sails build it fastest. Reduce sail area in storms to limit heel.
+- Heading, route, log, damage, weather, and wave phase are saved/restored locally (returning you astern; deck actions reset and wildlife/splash encounters restart).
+- Account for current drift. Hull breaches and bilge water affect speed and handling — use the pump and patch, or use the pause menu repair option for practice.
 
-Зважайте на знос течією. Пошкодження впливають на хід і керованість. Воду в трюмі можна відкачати помпою, а на пробоїну завести пластир. У меню паузи є відновлення судна для тренувань.
+### Gamepad
 
-На геймпаді лівий стик керує поворотом, правий змінює огляд, RT і LT піднімають і прибирають вітрила. LB і RB змінюють масштаб. Y перемикає камеру, X ховає прилади, R3 повертає огляд. Хрестовина ліворуч, вниз і праворуч вибирає погоду, вгору змінює освітлення. Start відкриває меню, A підтверджує, B повертає до гри. B + X вмикає спостереження за тваринами, B + Y перемикає види, B + A дає вийти на палубу. Back відкриває карту, де A ставить позначку, X видаляє її, Y керує автокермом, а B закриває карту.
+- **Movement & View:** Left stick (steer), right stick (look), `RT`/`LT` (sails), `LB`/`RB` (zoom), `R3` (reset view).
+- **Modes & HUD:** `Y` (camera), `X` (hide HUD), `Start` (menu), `A` (confirm), `B` (back/resume).
+- **Combos:** `B + X` (wildlife view), `B + Y` (cycle views), `B + A` (step onto deck).
+- **Chart (`Back`):** `A` (place waypoint), `X` (delete), `Y` (autopilot), `B` (close).
+- **Environment (D-pad):** Left/Down/Right (weather), Up (lighting).
 
-## Продуктивність
+## Performance
 
-Клавіша Q перемикає три профілі. Для запуску на зниженій якості скористайтеся файлом «Aurora - Economy.cmd» з архіву або командою «Aurora.exe -- --economy». Якість, звук і повноекранний режим зберігаються локально.
-
-## Симуляція
-
-Море складається з трьох спектральних полів JONSWAP і шести довгих хвиль. Висота води в дев'яти точках визначає вертикальний рух, диферент і крен. Зсув початку координат дає змогу йти одним курсом без межі карти. Обчислювальний шейдер моделює локальне хвильове поле і піну на ділянці 128 × 128 м навколо судна. На низькій якості використовується спрощена модель сліду.
-
-Вітер, течія та хвилі впливають на шхуну окремо. Під час стрибка дельфіна або горбача в місці контакту виникає імпульс, аерована вода й бризки. На середньому та високому профілях крізь воду видно тварин із заломленням світла. Тут поки немає берегів, висадки або сюжету.
-
-## Збирання з вихідного коду
-
-Потрібні Godot 4.7.2 і відповідні шаблони експорту Windows Desktop. З кореня репозиторію виконайте
+Press **`Q`** to cycle three graphics profiles. For lower-overhead runs, use **`Aurora - Economy.cmd`** from the archive or launch with:
 
 ```sh
-godot --headless --import
-godot --headless --script res://tools/tests/sailing.gd -- --qa
-mkdir -p ../dist
-godot --headless --export-release "Windows Desktop" ../dist/Aurora.exe
-```
-
-Для додавання піктограми й версії EXE після експорту потрібен Node.js. Встановіть залежності в tools/windows і запустіть команду з кореня проєкту.
-
-```sh
-npm install --prefix tools/windows
-node tools/windows/brand.mjs ../dist/Aurora.exe
-```
-
-## Робочі файли
-
-Готові ресурси вже входять до проєкту. Додаткові інструменти в теці tools не потрапляють до гри.
-
-- tools/blender, tools/foredeck, tools/carvings, tools/lamps містять редаговані деталі корабля й скрипти Blender.
-- node tools/hull/loft.mjs і далі godot --headless --script res://tools/hull/import.gd відтворюють корпус та рангоут.
-- tools/ocean/spectrum.py, tools/ocean/froth.py і tools/ocean/bubbles.py генерують хвильові поля, піну та оптику бульбашок через NumPy та SciPy.
-- У tools/dolphins, tools/whale і tools/birds є вихідні моделі й перевірки руху тварин.
-- У [довідці тестів](tools/tests/README.md) описано автоматичну перевірку керування й симуляції.
-- Джерела та ліцензії містяться в notices і art/audio/CREDITS.txt.
+Aurora.exe -- --economy
