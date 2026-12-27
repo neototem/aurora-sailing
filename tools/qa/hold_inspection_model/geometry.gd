@@ -49,7 +49,7 @@ func run():
 	print("Closed rays old=",old_cov," lid=",cover)
 	check(old_cov==195 and cover==195,"unsealed hatch")
 	s.set_hold_hatch_open(true)
-	for i in 60:s._step_hold_hatch((i+1)/60.)
+	for i in 60:g.drive(g.FIXED,0.,0.)
 	print("hatch ",s._hold_command," travel=",s._hold_travel," rot=",lid.rotation," basis=",lid.basis, " visible=",lining.visible)
 	check(lining.visible and absf(lid.rotation.z-PI*.5)<.0001,"travel did not finish")
 	var pin:Vector3=lid.position
