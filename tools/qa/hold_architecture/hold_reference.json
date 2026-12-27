@@ -1,0 +1,25 @@
+{
+  "schema": "aurora.hold-architecture.v1",
+  "baseline": "5182ddfc265f057a4709c63e8077a5dbbffb6322",
+  "datum": "Godot untransformed ship; +x starboard, +y up, +z aft; design waterline y=0; SI metres",
+  "longitudinal_bulkheads_z_m": [-8.7, 8.1],
+  "z_m": [-8.70,-8,-7,-6,-4,-2,0,2,4,6,7,8.10],
+  "unscaled_chine_half_breadth_m": [0.25,0.49,0.73,1.02,1.42,1.72,1.99,2.21,2.10,1.73,1.44,1.04],
+  "half_breadth_factor": {"numerator":53,"denominator":52.646},
+  "y_invert_m": -1.40,
+  "y_chine_m": -0.70,
+  "y_roof_m": 1.05,
+  "volume_sim_limit_m3": 76,
+  "density_seawater_t_per_m3": 1.025,
+  "optional_cargo_example":{"centres_m":[[-0.90,-0.25,1.00],[0.90,-0.25,1.00]],"dimensions_xyz_m":[0.90,0.80,1.50],"density_t_per_m3":0.70,"reference_load_is_empty":true},
+  "dry_mass_columns":["part","mass_t","cg_y_m","rms_x_m","rms_y_about_part_cg_m","cg_z_m"],
+  "dry_reference_parts":[
+    ["fixed iron ballast",50,-1.80,0.55,0.17,0.70],
+    ["timber shell, floors, frames, deck and interior structure",43,-0.19,1.65,0.96,0.54],
+    ["deckhouses, steering and fixed deck equipment",5.5,1.73,1.03,0.44,1.90],
+    ["masts, booms, sails, rig and running gear",3,8.05,0.70,4.30,-2.0],
+    ["ground tackle, chain and heavy fittings",5,0.20,1.22,1.08,-3.50],
+    ["secured stores, trim weight and pressed-full wing lockers",9.797,-1.05,1.55,0.43,0.08],
+    ["people, service outfit and consumables",3.3,2.12,1.20,0.44,1.8]
+  ]
+}
