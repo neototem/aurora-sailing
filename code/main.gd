@@ -65,6 +65,8 @@ func _ready() -> void:
 	water.name="Water"
 	spray.name="Weather"
 	ui.name="Instruments"
+	# Adding Water synchronously builds its first grid and reflection viewport.
+	water.quality_level=quality
 	for part in [sky,water,ship,camera,spray,ui]: add_child(part)
 	add_child(wake)
 	wake.configure(water.mat)
