@@ -94,7 +94,7 @@ func _response(strength: float, deadzone: float) -> float:
 	return u * (.61 + .39 * u)
 
 func sample(dt: float, paused: bool, camera, observer=null) -> Vector2:
-	if device < 0 or not focused or paused:
+	if device < 0 or not focused or paused or (camera.walking and not camera.free_look):
 		return Vector2.ZERO
 	var wheel := _axis(JOY_AXIS_LEFT_X)
 	var steering := signf(wheel) * _response(absf(wheel), .16)
