@@ -6,6 +6,8 @@ const SUIT:="res://art/embodiment_sailor.glb"
 const WIDTH:=.101
 const THIGH:=.41594
 const SHIN:=.38143
+var helm_hands=preload("res://code/unified_helm_grip.gd").new()
+var pump_hands=preload("res://code/deckwork_pump_grip.gd").new()
 var mesh_root:Node3D
 var skeleton:Skeleton3D
 var skin_mesh:MeshInstance3D
@@ -21,6 +23,10 @@ var reset_stance:=true
 var distance:=0.
 var station_id:=-1
 func conceal()->void:
+	pump_hands.conceal()
+	helm_hands.conceal()
+	_hide_suit()
+func _hide_suit()->void:
 	if is_instance_valid(mesh_root):mesh_root.hide()
 	reset_stance=true
 func setup(host:Node3D)->void:
@@ -45,10 +51,19 @@ func clamp_foot(w,p:Vector2,target:Vector2)->Vector2:
 		if w.can_stand(pt):return pt
 	return p
 func pose(cam:Camera3D,ship:Node3D,w,eye:Vector3,yaw:float,dt:float,walking:bool,station:int)->void:
+	var host:=ship.get_parent()
+	if host and "wildlife" in host and host.get("wildlife")!=null and host.wildlife.watching:
+		conceal();return
+	if station==2 and not walking:helm_hands.pose(cam,ship,eye,dt)
+	else:helm_hands.conceal()
+	if walking:pump_hands.pose(cam,ship,eye)
+	else:pump_hands.conceal()
+	# At work the feet face the brake, independently of free head look.
+	if pump_hands.contact[0] or pump_hands.contact[1]:yaw=PI
 	# Both the largest ordinary FoV and deck-relative head angle leave the
 	# lower suit out of frame near the horizon. No invisible skinning.
 	if (-cam.global_basis.z).dot(ship.global_basis.y)>-.20:
-		conceal();return
+		_hide_suit();return
 	if not is_instance_valid(mesh_root):setup(cam)
 	mesh_root.show()
 	var p:=Vector2(eye.x,eye.z)
@@ -136,3 +151,4 @@ func pose(cam:Camera3D,ship:Node3D,w,eye:Vector3,yaw:float,dt:float,walking:bool
 		skeleton.set_bone_pose_position(joints[j+2],target)
 		skeleton.set_bone_pose_rotation(joints[j+2],soles[i].get_rotation_quaternion())
 	base_point=p;distance=w.distance_walked;reset_stance=false;station_id=station
+

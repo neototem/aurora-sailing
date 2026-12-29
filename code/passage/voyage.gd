@@ -6,6 +6,8 @@ const VERSION:=1
 const LIMIT:=256*1024
 const HEADER:=40 # magic, version and SHA-256 of the payload
 const FONT=preload("res://art/NotoSansBold.ttf")
+const ShipRig=preload("res://code/ship.gd")
+const Damage=preload("res://code/ship_damage.gd")
 
 # Include the integrator memory on both sides of a fixed physics tick.
 # Never iterate a file's keys when assigning properties on a live object.
@@ -86,10 +88,14 @@ func _valid(data:Dictionary,shape:Dictionary)->bool:
 		if not _matches(r,RECORD) or r.id<0 or r.id>=6 or r.range<0 or r.range>150 or r.bearing<0 or r.bearing>=360:return false
 	var fields:=data.duplicate()
 	fields.erase("records")
+	fields.erase("jib_caps")
 	if not _matches(fields,shape):return false
+	if data.has("jib_caps"):
+		if Damage.stage(data.damage.sail)!=3 or not ShipRig.valid_jib_checkpoint(data.jib_caps):return false
 	var n:Dictionary=data.nav
 	if n.weather<0 or n.weather>2 or n.time<0. or n.sea<=0. or n.sea>10.:return false
 	if n.storm<0. or n.storm>1. or n.trim<0. or n.trim>1.:return false
+	if n.canvas<0. or n.canvas>1.:return false
 	if absf(n.pos.x)>769. or absf(n.pos.y)>769. or absf(n.speed)>100.:return false
 	if data.scene.step_timer<-.000001 or data.scene.step_timer>.016668:return false
 	if data.clock.hours<0. or data.clock.hours>=24. or data.clock.days<0:return false
@@ -123,6 +129,7 @@ func save(g)->bool:
 	var data:=_capture(g)
 	var shape:=data.duplicate()
 	data.records=g.wildlife.seen
+	if Damage.stage(data.damage.sail)==3:data.jib_caps=g.ship.jib_stow_checkpoint()
 	if not _valid(data,shape):return false
 	var bytes:=var_to_bytes(data)
 	if bytes.is_empty() or bytes.size()+HEADER>LIMIT:return false
@@ -161,6 +168,7 @@ func _apply(g,data:Dictionary)->void:
 			dest[group].set(key,data[group][key])
 	g.nav.damage.pump_active=false
 	g.nav.damage.mat_working=false
+	g.ship.restore_jib_checkpoint(data.get("jib_caps",[]),g.nav.canvas)
 	g.wildlife.seen.assign(data.records)
 	g.sun_clock._last_time=-1.
 	g.sun_clock._last_mode=-1

@@ -2,7 +2,28 @@ extends Node3D
 ## Aurora, a two-masted gaff schooner. The deck and hull are baked meshes.
 ## Spar transforms, halyards, sail patches and control lines follow one rig.
 
-const SHIP = preload("res://art/ship.res")
+# Same stock hull buffers and finish order; offline variant removes only six
+# two-bay deck boards and their caulking. The stock scene is not also loaded.
+const SHIP = preload("res://art/hold_inspection_hull.res")
+const HOLD_HATCH := preload("res://art/hold_inspection_gear.glb")
+const HOLD_WATER = preload("res://code/hold_inspection_water.gd")
+var _hold_next_refresh := -1.
+var _hold_last_refresh := -1.
+var hold_lid:MeshInstance3D
+var hold_lining:MeshInstance3D
+var _hold_water:MeshInstance3D
+# Live scene: damage owns the command and the phase on the fixed ship clock.
+# The unbound path is for fitting studies / earlier source ships without the
+# optional ingress solver. It cannot change gameplay water or hull condition.
+var _hold_source:RefCounted
+var _hold_physical := false
+var _hold_command := false
+var _hold_travel := 0.
+var _hold_clock := -1.
+var _hold_volume := 0.
+var _hold_mask_checked := false
+var _hold_ocean:ShaderMaterial
+var _hold_mask_on := false
 const SPARS = [preload("res://art/spars0.res"),preload("res://art/spars1.res")]
 const BOOM_JAWS = preload("res://art/foundation_ship_boom.glb")
 const TACK_BAIL := Vector3(0.,.197,.382) # top bearing face, jaw-local
@@ -64,6 +85,8 @@ const RIG = [
 # As sail is reduced the flying jib rolls away first. Hold the inner
 # staysail open longest to keep the centre of effort nearer the mast.
 const HEADSAIL_SET = [Vector2(.451,.872),Vector2(.207,.629),Vector2(.031,.459)]
+
+const STOWED_LIMIT := .045
 
 class Fabric:
     var material: ShaderMaterial
@@ -130,13 +153,16 @@ class Jib:
     var cord:=PackedVector3Array()
     var old_cord:=PackedVector3Array()
     var lengths:=PackedFloat32Array()
+    var previous_floor:=PackedFloat64Array()
     var last_t:=-1.
     var credit:=0.
     var stowed:=false
     var stowed_set:=0.
     var last_set:=1.
+    var reseed_clew:=false
 
 var _sail_stage := 0
+var _restore_caps:Array=[]
 var _rudder_factor := 1.
 var _damaged_canvas := {}
 var rudder_blade: Node3D
@@ -170,6 +196,7 @@ func _ready() -> void:
     add_child(rudder_gear)
     rudder_blade = rudder_gear.get_node("RudderBlade")
     _build_bilge_pump()
+    _build_hold_hatch()
     cloth_grid = _grid(72,64)
     loop_shape = TorusMesh.new()
     loop_shape.outer_radius = 1.
@@ -318,6 +345,123 @@ func bilge_keepout_rect() -> Rect2:
     # fixed coachroof keepout. Never replace the real deck's walkable mask.
     return Rect2(-1.76,2.20,1.71,.50)
 
+# Access is from starboard, clear of the port hinges. Local coords travel with
+# the real hull; the fixed prompt remains reachable with the cover raised.
+func hold_inspect_point() -> Vector3:
+    return Vector3(.92,1.642,.77)
+
+func hold_inspect_prompt_point() -> Vector3:
+    return Vector3(.558,1.769,.77)
+
+func hold_inspect_obstacle() -> Rect2:
+    return Rect2(-.80,.19,1.60,1.31)
+
+func _build_hold_hatch() -> void:
+    var gear:=HOLD_HATCH.instantiate() as Node3D
+    gear.name="InspectionHatch"
+    add_child(gear)
+    var wood:=ShaderMaterial.new()
+    wood.shader=preload("res://shaders/hold_inspection_timber.gdshader")
+    wood.set_shader_parameter("grain",SURFACES[1][0])
+    wood.set_shader_parameter("wear",SURFACES[1][2])
+    for part in gear.find_children("*","MeshInstance3D",true,false):
+        for j in part.mesh.get_surface_count():
+            if part.get_active_material(j).resource_name=="Oiled timber and pitch":
+                part.set_surface_override_material(j,wood)
+    hold_lid=gear.get_node("HatchLid")
+    hold_lining=gear.get_node("HoldLining")
+    hold_lining.visible=false
+
+func is_hold_hatch_open() -> bool:
+    # Prompt and interaction use intent immediately, not a delayed pose.
+    return bool(_hold_source.hatch_target) if _hold_physical else _hold_command
+
+func set_hold_hatch_open(open:bool) -> void:
+    if _hold_physical:
+        _hold_source.set_hatch_target(open)
+    else:
+        _hold_command=open
+
+func hold_hatch_taking_water() -> bool:
+    # The observer cannot produce ingress. Paint only admitted water in the
+    # latest real physics step, not an open lid, rain or accumulated bilge.
+    return _hold_physical and float(_hold_source.last_hatch_flow_m3s)>0.
+
+func _secure_hold_hatch() -> void:
+    if _hold_physical:_hold_source.secure_hatch()
+    _hold_command=false
+    _hide_seated_hatch()
+
+func _hide_seated_hatch() -> void:
+    _hold_next_refresh=-1.
+    _hold_last_refresh=-1.
+    _hold_travel=0.
+    if hold_lid!=null:hold_lid.rotation.z=0.
+    if hold_lining!=null:hold_lining.visible=false
+    if is_instance_valid(_hold_water):_hold_water.call("conceal")
+    if is_instance_valid(_hold_ocean) and _hold_mask_on:
+        _hold_ocean.set_shader_parameter("hold_inspect_ocean_mask",false)
+    _hold_mask_on=false
+
+func _exit_tree() -> void:
+    # A scene may retain its water material after the inspected ship leaves.
+    # On teardown child nodes may already have left the tree; no host lookup,
+    # camera interaction or damage reset is necessary. Re-entry starts seated.
+    _secure_hold_hatch()
+    _hold_source=null
+    _hold_physical=false
+    _hold_clock=-1.
+    _hold_mask_checked=false
+    _hold_ocean=null
+
+func _step_hold_hatch(t:float) -> void:
+    var was_ajar:=_hold_travel>0.
+    if _hold_physical:
+        _hold_command=bool(_hold_source.hatch_target)
+        _hold_travel=float(_hold_source.hatch_travel)
+    else:
+        var dt:=clampf(t-_hold_clock,0.,.12) if _hold_clock>=0. else 0.
+        _hold_clock=t
+        _hold_travel=move_toward(_hold_travel,1. if _hold_command else 0.,dt/.77)
+    if _hold_travel<=0.:
+        if was_ajar:_hide_seated_hatch()
+        return
+    # Rotation is about the real fore-and-aft axis through both fixed pins.
+    hold_lid.rotation.z=smoothstep(0.,1.,_hold_travel)*PI*.5
+    hold_lining.visible=true
+    var host:=get_parent()
+    if not _hold_mask_checked and host!=null and "water" in host:
+        var material=host.water.mat
+        if is_instance_valid(material):
+            _hold_mask_checked=true
+            # The model component can also be inspected without the optional
+            # exterior mask shader. Never write an absent uniform.
+            for u in material.shader.get_shader_uniform_list():
+                if u.name=="hold_inspect_ocean_mask":
+                    _hold_ocean=material;break
+    if _hold_ocean!=null:
+        _hold_ocean.set_shader_parameter("hold_inspect_world_to_ship",global_transform.affine_inverse())
+        if not _hold_mask_on:
+            _hold_ocean.set_shader_parameter("hold_inspect_ocean_mask",true)
+            _hold_mask_on=true
+    if _hold_volume<=0.:
+        if _hold_water!=null:_hold_water.call("conceal")
+        _hold_next_refresh=-1.
+        return
+    if _hold_water==null:
+        _hold_water=HOLD_WATER.new()
+        _hold_water.name="InspectedHoldWater"
+        add_child(_hold_water)
+    # Rendering a moving free surface is deliberately capped at 15 Hz;
+    # ship mass, intake and heel are still advanced by the unaltered solver.
+    if _hold_water!=null and (t>=_hold_next_refresh or t<_hold_last_refresh):
+        _hold_last_refresh=t
+        _hold_next_refresh=t+1./15.
+        # Recover the exact roll in the game's yaw*pitch*roll convention;
+        # never replace the force solver's roll with a camera/horizon angle.
+        var heel:=atan2(transform.basis.x.y,transform.basis.y.y)
+        _hold_water.call("refresh",_hold_volume,heel)
+
 func _build_bilge_pump() -> void:
     pump_gear=BILGE_GEAR.instantiate() as Node3D
     pump_gear.name="BilgePump"
@@ -414,12 +558,46 @@ func _haul_apron(fraction:float) -> void:
         var weight:=t if i==hi-1 else (1.-t if i==hi-2 else 0.)
         if _apron.get_blend_shape_value(i)!=weight:_apron.set_blend_shape_value(i,weight)
 
+# A failed jib that was still rolled keeps its actual area at failure. A
+# released clew has no cap. This history is not derivable from today's trim.
+func jib_stow_checkpoint()->Array:
+    var caps:=[]
+    for jib in jibs:caps.append(jib.stowed_set if jib.stowed else -1.)
+    return caps
+
+static func valid_jib_checkpoint(caps)->bool:
+    if not caps is Array or caps.size()!=HEADSAIL_SET.size():return false
+    for cap in caps:
+        if typeof(cap)!=TYPE_FLOAT or not is_finite(cap):return false
+        if cap!=-1. and (cap<0. or cap>=STOWED_LIMIT):return false
+    return true
+
+func restore_jib_checkpoint(caps:Array,canvas:float)->void:
+    # An accepted voyage restore starts with the inspection hatch secured.
+    _secure_hold_hatch()
+    _restore_caps=caps.duplicate()
+    if _restore_caps.is_empty():
+        # Earlier files have no tear-time history. Use the SAVED hoist, not
+        # the outgoing voyage's last rendered pose, to choose a stable fallback.
+        for span:Vector2 in HEADSAIL_SET:
+            var area:=smoothstep(span.x,span.y,canvas)
+            _restore_caps.append(area if area<STOWED_LIMIT else -1.)
+
 func apply_damage(state) -> void:
+    if state!=_hold_source:
+        _hold_source=state
+        _hold_physical=(state.has_method(&"set_hatch_target") and state.has_method(&"secure_hatch")
+            and &"hatch_target" in state and &"hatch_travel" in state and &"last_hatch_flow_m3s" in state)
+    if is_hold_hatch_open() or _hold_travel>0.:
+        var flooded=state.get("flood")
+        if flooded!=null:_hold_volume=float(flooded)*state.MAX_FLOOD_M3
     var hauled=state.get("mat_progress")
     if hauled!=null:
         _haul_apron(float(hauled))
-        if station_foley!=null or float(hauled)>0. or state.get("pump_active")==true or state.get("mat_working")==true:
-            var host:=get_parent()
+        var host:=get_parent()
+        var deck_eye=host.get("camera") if host!=null else null
+        var in_sheet_hands:bool=is_instance_valid(deck_eye) and "sheet_station" in deck_eye and deck_eye.sheet_station.gripping
+        if station_foley!=null or float(hauled)>0. or state.get("pump_active")==true or state.get("mat_working")==true or in_sheet_hands:
             # A geometry study, editor preview, or detached rig can present
             # sample damage; only the live scene's physical state makes noise.
             if host!=null and "damage_model" in host and host.damage_model==state:
@@ -438,11 +616,24 @@ func apply_damage(state) -> void:
     # failure, mutate gameplay, or multiply the sail-force calculation here.
     _rudder_factor=clampf(float(state.steering_factor()),0.,1.)
     var stage:=clampi(int(state.stage(state.sail)),0,3)
-    if stage==_sail_stage: return
-    if stage==3:
+    var restoring:=not _restore_caps.is_empty()
+    if stage==_sail_stage and not restoring:return
+    if restoring:
+        for i in jibs.size():
+            var jib:=jibs[i]
+            var cap:float=_restore_caps[i]
+            jib.stowed=stage==3 and cap>=0.
+            jib.stowed_set=cap if jib.stowed else 0.
+            jib.last_t=-1.
+            jib.credit=0.
+            jib.loose_root.visible=false
+            jib.thimble.visible=true
+            jib.reseed_clew=stage==3 and not jib.stowed
+        _restore_caps.clear()
+    elif stage==3:
         for jib in jibs:
             # A furled corner is at its stay, not flying over the foredeck.
-            jib.stowed=jib.last_set<.045
+            jib.stowed=jib.last_set<STOWED_LIMIT
             jib.stowed_set=jib.last_set
     else:
         for jib in jibs:
@@ -794,6 +985,7 @@ func _prepare_loose(j:Jib) -> void:
     j.cord.resize(SHEET_HALVES*2+1)
     j.old_cord.resize(j.cord.size())
     j.lengths.resize(j.cord.size()-1)
+    j.previous_floor.resize(j.cord.size())
 
 func _drop_clew(j:Jib,t:float,i:int) -> void:
     _prepare_loose(j)
@@ -826,40 +1018,52 @@ func _foredeck_top(p:Vector3)->float:
     return FOREDECK.BASE+(b-1)*FOREDECK.QUANT if b>0 else -100.
 
 func _loose_step(j:Jib,down:Vector3) -> void:
-    var end:=j.cord.size()-1
+    # Keep the hot iterative solver on typed local buffers. No change to
+    # fixed step, visitation order, or segment/contact corrections.
+    var cord:=j.cord
+    var old_cord:=j.old_cord
+    var lengths:=j.lengths
+    var previous_floor:=j.previous_floor
+    var end:=cord.size()-1
+    var gravity_step:=down*(9.81*SHEET_STEP*SHEET_STEP)
     for n in range(1,end):
-        var p:=j.cord[n];var prev:=j.old_cord[n];j.old_cord[n]=p
+        var p:=cord[n];var prev:=old_cord[n];old_cord[n]=p
         # Damped in air, more traction at wood contact. Time is simulation
         # time (never render delta), so scene pause cannot uncoil a sheet.
-        var on_deck:=absf(p.y-_foredeck_top(p)-SHEET_RADIUS_JIB)<.037
+        # The old position is immutable during all ten constraint sweeps.
+        var deck:=_foredeck_top(p)
+        previous_floor[n]=deck+SHEET_RADIUS_JIB
+        var on_deck:=absf(p.y-deck-SHEET_RADIUS_JIB)<.037
         var drag:=.74 if on_deck else .994
-        j.cord[n]=p+(p-prev)*drag+down*(9.81*SHEET_STEP*SHEET_STEP)
+        cord[n]=p+(p-prev)*drag+gravity_step
     # Alternating over-relaxation keeps segment elongation bounded without
     # building rope joints, rigid bodies, or sub-stepping the whole scene.
     for rep in 10:
+        var forward:=rep%2==0
         for step in end:
-            var a:=step if rep%2==0 else end-1-step
+            var a:=step if forward else end-1-step
             var b:=a+1
-            var d:=j.cord[b]-j.cord[a]
+            var left:=cord[a];var right:=cord[b]
+            var d:=right-left
             var length:=maxf(.00001,d.length())
             var wa:=0. if a==0 else (.33 if a==SHEET_HALVES else 1.)
             var wb:=0. if b==end else (.33 if b==SHEET_HALVES else 1.)
-            var c:=d*(1.34*(length-j.lengths[a])/(length*(wa+wb)))
-            if a>0:j.cord[a]+=c*wa
-            if b<end:j.cord[b]-=c*wb
+            var c:=d*(1.34*(length-lengths[a])/(length*(wa+wb)))
+            if a>0:cord[a]=left+c*wa
+            if b<end:cord[b]=right-c*wb
         for n in range(1,end):
-            var p:=j.cord[n]
+            var p:=cord[n]
             var floor_y:=_foredeck_top(p)+SHEET_RADIUS_JIB
             if p.y>=floor_y:continue
             # Catches deck, forehatch, cap rail and windlass from their real
             # triangle-top field. Don't jump onto a higher rail from below.
-            var old:=j.old_cord[n]
-            var old_top:=_foredeck_top(old)+SHEET_RADIUS_JIB
+            var old:=old_cord[n]
+            var old_top:=previous_floor[n]
             if old.y<floor_y-.09 and old_top<floor_y-.10:
                 p.x=old.x;p.z=old.z;p.y=maxf(p.y,old_top)
             else:
                 p.y=floor_y
-            j.cord[n]=p
+            cord[n]=p
 
 func _draw_loose(j:Jib,t:float,i:int) -> void:
     if j.last_t<0.:_drop_clew(j,t,i)
@@ -893,6 +1097,7 @@ func _draw_loose(j:Jib,t:float,i:int) -> void:
         j.recovered.set_instance_transform(n,tr)
 
 func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:float,storm:float) -> void:
+    _step_hold_hatch(t)
     rudder_blade.rotation.y=clampf(rudder,-1.,1.)*MAX_RUDDER_ANGLE*_rudder_factor
     var full:=.041+.959*smoothstep(.0,.724,trim)
     var tops:=smoothstep(.724,1.,trim)
@@ -957,7 +1162,8 @@ func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:f
         # follows the square root of the area still gathered there.
         var rolled_canvas:float=ROLLED_REMAINDER[_sail_stage]
         _span(jib.rolled,jib.foot,jib.head,.021+.084*sqrt(1.-unfurl)*rolled_canvas)
-        if _sail_stage==3 and not jib.stowed:
+        var released:=_sail_stage==3 and not jib.stowed
+        if released and not jib.reseed_clew:
             _draw_loose(jib,t,i)
             continue
         jib.thimble.position=clew
@@ -974,6 +1180,11 @@ func update_ship(t:float,trim:float,lateral:float,boom:float,flag:float,rudder:f
             var clearance := .23 * (absf(clew.y - lead.y) + .08)
             var dip_limit := lerpf(.028, .186, eased_sheet)
             line.set_instance_shader_parameter("sag_ratio", minf(ratio, minf(clearance, dip_limit) / chord))
+        if released:
+            # Only on the first restored draw: seed the cosmetic rope from
+            # this voyage's actual eye and leads, never from the outgoing rig.
+            jib.reseed_clew=false
+            _draw_loose(jib,t,i)
     flag_material.set_shader_parameter("sim_time",t)
     flag_material.set_shader_parameter("orientation",flag)
     flag_material.set_shader_parameter("strength",.547+storm*.41)
